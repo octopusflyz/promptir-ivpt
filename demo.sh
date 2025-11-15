@@ -1,0 +1,1 @@
+python demo.py --test_path '/mnt/netdisk2/zhangyf/workspace/restoration/PromptIR/test/derain/Rain100L/input' --output_path './output/demo/derain'
