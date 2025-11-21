@@ -21,7 +21,9 @@ import torch.nn.functional as F  # 神经网络函数
 class PromptIRModel(pl.LightningModule):
     def __init__(self):
         super().__init__()
-        self.net = PromptIR(decoder=True)  # 初始化PromptIR网络，启用解码器
+        # 明确指定use_ivpt=True，确保测试时模型结构与训练时一致
+        # 如果checkpoint是用use_ivpt=True训练的，这里也必须设置为True
+        self.net = PromptIR(decoder=True, use_ivpt=True)  # 初始化PromptIR网络，启用解码器和IVPT
         self.loss_fn  = nn.L1Loss()  # 使用L1损失函数
     
     def forward(self,x):
@@ -134,7 +136,7 @@ if __name__ == '__main__':
 
     # 数据集分割
     denoise_splits = ["bsd68/"]  # 去噪数据集分割
-    derain_splits = ["Rain100L/"]  # 去雨数据集分割
+    derain_splits = ["Rain100L_256/"]  # 去雨数据集分割
 
     denoise_tests = []  # 去噪测试数据集列表
     derain_tests = []  # 去雨测试数据集列表
@@ -147,8 +149,59 @@ if __name__ == '__main__':
 
     print("CKPT name : {}".format(ckpt_path))  # 打印检查点名称
 
-    net  = PromptIRModel().load_from_checkpoint(ckpt_path).cuda()  # 加载模型并移到GPU
+    # 问题：checkpoint中保存了动态初始化的参数（concept_prototypes, channel_bias）
+    # 但这些参数在模型第一次forward之前不存在，直接加载会报错
+    # 解决方案：先创建模型并执行一次dummy forward来初始化动态参数，然后再加载checkpoint
+    
+    # 步骤1：创建模型并移到GPU
+    net = PromptIRModel().cuda()
     net.eval()  # 设置为评估模式
+    
+    # 步骤2：执行一次dummy forward来初始化动态参数（concept_prototypes, channel_bias等）
+    # 这些参数在forward中会根据输入特征图的尺寸动态创建
+    print("Initializing dynamic parameters with dummy forward pass...")
+    with torch.no_grad():
+        # 创建一个dummy输入（batch_size=1, channels=3, height=128, width=128）
+        # 尺寸应该与训练时使用的patch_size一致（默认128）
+        dummy_input = torch.randn(1, 3, 128, 128).cuda()
+        _ = net(dummy_input)  # 执行forward，触发动态参数的初始化
+    
+    # 步骤3：加载checkpoint
+    # 使用strict=False来忽略不匹配的参数（如果有的话）
+    print("Loading checkpoint...")
+    try:
+        # 加载checkpoint文件
+        checkpoint = torch.load(ckpt_path, map_location='cuda')
+        # 使用strict=False加载，允许部分参数不匹配
+        missing_keys, unexpected_keys = net.load_state_dict(checkpoint['state_dict'], strict=False)
+        
+        # 打印缺失的key（这些参数会使用随机初始化）
+        if missing_keys:
+            print(f"Warning: Missing keys (will use random initialization): {len(missing_keys)} keys")
+            # 只显示前5个，避免输出过长
+            for key in list(missing_keys)[:5]:
+                print(f"  - {key}")
+            if len(missing_keys) > 5:
+                print(f"  ... and {len(missing_keys) - 5} more")
+        
+        # 打印意外的key（checkpoint中有但模型不需要的参数，会被忽略）
+        if unexpected_keys:
+            print(f"Info: Unexpected keys in checkpoint (ignored): {len(unexpected_keys)} keys")
+            # 只显示前5个
+            for key in list(unexpected_keys)[:5]:
+                print(f"  - {key}")
+            if len(unexpected_keys) > 5:
+                print(f"  ... and {len(unexpected_keys) - 5} more")
+        
+        print("Checkpoint loaded successfully!")
+        
+    except Exception as e:
+        print(f"Error loading checkpoint: {e}")
+        print("Trying alternative loading method...")
+        # 备用方法：如果上面的方法失败，尝试直接使用load_from_checkpoint
+        # 但需要确保动态参数已初始化（通过上面的dummy forward）
+        net = PromptIRModel.load_from_checkpoint(ckpt_path, strict=False).cuda()
+        net.eval()
 
     
     

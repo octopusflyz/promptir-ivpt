@@ -31,5 +31,20 @@ parser.add_argument("--num_gpus",type=int,default= 4,help = "Number of GPUs to u
 parser.add_argument("--save_every_n_epochs",type=int,default=1,help = "Save checkpoint every N epochs")
 parser.add_argument("--resume_from_checkpoint",type=str,default="train_ckpt/",help = "Path to checkpoint to resume training from")
 
+
+def str2bool(v):
+    if isinstance(v, bool):
+        return v
+    v = v.lower()
+    if v in ('true', '1', 'yes', 'y'):
+        return True
+    if v in ('false', '0', 'no', 'n'):
+        return False
+    raise argparse.ArgumentTypeError('Boolean value expected.')
+
+
+parser.add_argument("--use_ivpt", type=str2bool, default=True,
+                    help="Enable IVPT-based concept prompts (True/False, default True)")
+
 options = parser.parse_args()
 

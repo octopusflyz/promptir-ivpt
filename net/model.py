@@ -14,6 +14,9 @@ from einops import rearrange
 from einops.layers.torch import Rearrange
 import time
 
+# 导入IVPT模块
+from .concept_prototype_channel import ConceptBasedPromptLearningChannel
+
 
 ##########################################################################
 ## Layer Norm
@@ -224,7 +227,7 @@ class PromptGenBlock(nn.Module):
         self.conv3x3 = nn.Conv2d(prompt_dim,prompt_dim,kernel_size=3,stride=1,padding=1,bias=False)
         
 
-    def forward(self,x):
+    def forward(self,x,prompt_components=None):
         B,C,H,W = x.shape
         # 生成权重
         emb = x.mean(dim=(-2,-1))
@@ -233,10 +236,18 @@ class PromptGenBlock(nn.Module):
         # 先加权求和，再上采样
         # 各个componets加权求和生成最终的prompt（小尺度）
         # 使用内部固定的 self.prompt_param
-        prompt = prompt_weights.unsqueeze(-1).unsqueeze(-1).unsqueeze(-1) * self.prompt_param.unsqueeze(0).repeat(B,1,1,1,1,1).squeeze(1)
+        if prompt_components is None:
+            prompt_components = self.prompt_param.expand(B, -1, -1, -1, -1)
+        else:
+            # prompt_components 期望形状：(B, prompt_len, prompt_dim, Hc, Wc)
+            if prompt_components.shape[0] != B:
+                raise ValueError("prompt_components 的 batch 维度必须与输入一致")
+
+        prompt = prompt_weights.unsqueeze(-1).unsqueeze(-1).unsqueeze(-1) * prompt_components
         prompt = torch.sum(prompt,dim=1)
         # 上采样到目标尺寸
-        prompt = F.interpolate(prompt,(H,W),mode="bilinear")
+        if prompt.shape[-2:] != (H, W):
+            prompt = F.interpolate(prompt,(H,W),mode="bilinear")
         # conv细化
         prompt = self.conv3x3(prompt)
 
@@ -261,19 +272,70 @@ class PromptIR(nn.Module):
         bias = False,
         LayerNorm_type = 'WithBias',   ## Other option 'BiasFree'
         decoder = False,
+        use_ivpt = True,  # 是否使用IVPT
+        # IVPT相关参数
+        num_concepts_level1 = 15,  # Level 1 (最浅层) 的概念数量（细粒度）
+        num_concepts_level2 = 10,  # Level 2 的概念数量
+        num_concepts_level3 = 5,   # Level 3 (最深层) 的概念数量（粗粒度）
     ):
+    
 
         super(PromptIR, self).__init__()
 
         self.patch_embed = OverlapPatchEmbed(inp_channels, dim)
-        
-        
         self.decoder = decoder
+        self.use_ivpt = use_ivpt
+        
+        # 保存概念数量（用于forward函数）
+        if self.use_ivpt:
+            self.num_concepts_level1 = num_concepts_level1
+            self.num_concepts_level2 = num_concepts_level2
+            self.num_concepts_level3 = num_concepts_level3
         
         if self.decoder:
-            self.prompt1 = PromptGenBlock(prompt_dim=64,prompt_len=5,prompt_size = 64,lin_dim = 96)
-            self.prompt2 = PromptGenBlock(prompt_dim=128,prompt_len=5,prompt_size = 32,lin_dim = 192)
-            self.prompt3 = PromptGenBlock(prompt_dim=320,prompt_len=5,prompt_size = 16,lin_dim = 384)
+            if self.use_ivpt:
+                # PromptGenBlocks 的 prompt_len 与概念数量对齐
+                self.prompt1 = PromptGenBlock(prompt_dim=64,
+                                              prompt_len=num_concepts_level1,
+                                              prompt_size = 64,
+                                              lin_dim = 96)
+                self.prompt2 = PromptGenBlock(prompt_dim=128,
+                                              prompt_len=num_concepts_level2,
+                                              prompt_size = 32,
+                                              lin_dim = 192)
+                self.prompt3 = PromptGenBlock(prompt_dim=320,
+                                              prompt_len=num_concepts_level3,
+                                              prompt_size = 16,
+                                              lin_dim = 384)
+
+                # 使用IVPT：概念原型 -> prompt components
+                self.concept_learning_level3 = ConceptBasedPromptLearningChannel(
+                    num_concepts=num_concepts_level3,
+                    feature_dim=int(dim*2**3),  # latent层的channel数
+                    use_dimension_compression=False
+                )
+                
+                self.concept_learning_level2 = ConceptBasedPromptLearningChannel(
+                    num_concepts=num_concepts_level2,
+                    feature_dim=int(dim*2**2),
+                    use_dimension_compression=False
+                )
+                
+                self.concept_learning_level1 = ConceptBasedPromptLearningChannel(
+                    num_concepts=num_concepts_level1,
+                    feature_dim=int(dim*2**1),
+                    use_dimension_compression=False
+                )
+
+                # 将 Concept prompts (B, N, H, W) 投影为 PromptGenBlock 所需的多通道 prompt components
+                self.prompt_component_proj_level3 = nn.Conv2d(1, 320, kernel_size=1, bias=bias)
+                self.prompt_component_proj_level2 = nn.Conv2d(1, 128, kernel_size=1, bias=bias)
+                self.prompt_component_proj_level1 = nn.Conv2d(1, 64, kernel_size=1, bias=bias)
+            else:
+                # 原始 PromptGenBlocks 维持 5 个组件
+                self.prompt1 = PromptGenBlock(prompt_dim=64,prompt_len=5,prompt_size = 64,lin_dim = 96)
+                self.prompt2 = PromptGenBlock(prompt_dim=128,prompt_len=5,prompt_size = 32,lin_dim = 192)
+                self.prompt3 = PromptGenBlock(prompt_dim=320,prompt_len=5,prompt_size = 16,lin_dim = 384)
         
         
         self.chnl_reduce1 = nn.Conv2d(64,64,kernel_size=1,bias=bias)
@@ -327,7 +389,15 @@ class PromptIR(nn.Module):
                     
         self.output = nn.Conv2d(int(dim*2**1), out_channels, kernel_size=3, stride=1, padding=1, bias=bias)
 
-    def forward(self, inp_img,noise_emb = None):
+    def forward(self, inp_img, noise_emb=None, return_auxiliary=False):
+        """
+        Args:
+            inp_img: 输入图像 (B, 3, H, W)
+            noise_emb: 噪声嵌入（可选，未使用）
+            return_auxiliary: 是否返回辅助信息（用于训练时的损失计算和可视化）
+                             - True: 返回 (restored_image, consistency_loss, all_prompts, all_channel_maps)
+                             - False: 只返回 restored_image（默认，用于测试/推理）
+        """
 
         inp_enc_level1 = self.patch_embed(inp_img)
 
@@ -343,9 +413,26 @@ class PromptIR(nn.Module):
 
         inp_enc_level4 = self.down3_4(out_enc_level3)        
         latent = self.latent(inp_enc_level4)
+        
+        # 存储提示方便外部可视化
+        all_prompts = {}
+        all_channel_maps = {}
+        consistency_losses = []
+        
         if self.decoder:
-            # 输入当前层特征，PGM模块加权求和算得prompt
-            dec3_param = self.prompt3(latent)
+            if self.use_ivpt:
+                prompts_level3, concept_scores_level3, channel_maps_level3 = self.concept_learning_level3(latent)
+                all_prompts['level3'] = prompts_level3
+                all_channel_maps['level3'] = channel_maps_level3
+
+                prompt_components_level3 = self._project_prompt_components(
+                    prompts_level3,
+                    self.prompt_component_proj_level3
+                )
+                dec3_param = self.prompt3(latent, prompt_components=prompt_components_level3)
+            else:
+                dec3_param = self.prompt3(latent)
+            
             # 拼接F和P
             latent = torch.cat([latent, dec3_param], 1)
             # 过一个Transformer block
@@ -359,8 +446,21 @@ class PromptIR(nn.Module):
         inp_dec_level3 = self.reduce_chan_level3(inp_dec_level3)
 
         out_dec_level3 = self.decoder_level3(inp_dec_level3) 
+        
         if self.decoder:
-            dec2_param = self.prompt2(out_dec_level3)
+            if self.use_ivpt:
+                prompts_level2, concept_scores_level2, channel_maps_level2 = self.concept_learning_level2(out_dec_level3)
+                all_prompts['level2'] = prompts_level2
+                all_channel_maps['level2'] = channel_maps_level2
+
+                prompt_components_level2 = self._project_prompt_components(
+                    prompts_level2,
+                    self.prompt_component_proj_level2
+                )
+                dec2_param = self.prompt2(out_dec_level3, prompt_components=prompt_components_level2)
+            else:
+                dec2_param = self.prompt2(out_dec_level3)
+            
             out_dec_level3 = torch.cat([out_dec_level3, dec2_param], 1)
             out_dec_level3 = self.noise_level2(out_dec_level3)
             out_dec_level3 = self.reduce_noise_level2(out_dec_level3)
@@ -370,9 +470,21 @@ class PromptIR(nn.Module):
         inp_dec_level2 = self.reduce_chan_level2(inp_dec_level2)
 
         out_dec_level2 = self.decoder_level2(inp_dec_level2)
+        
         if self.decoder:
-           
-            dec1_param = self.prompt1(out_dec_level2)
+            if self.use_ivpt:
+                prompts_level1, concept_scores_level1, channel_maps_level1 = self.concept_learning_level1(out_dec_level2)
+                all_prompts['level1'] = prompts_level1
+                all_channel_maps['level1'] = channel_maps_level1
+
+                prompt_components_level1 = self._project_prompt_components(
+                    prompts_level1,
+                    self.prompt_component_proj_level1
+                )
+                dec1_param = self.prompt1(out_dec_level2, prompt_components=prompt_components_level1)
+            else:
+                dec1_param = self.prompt1(out_dec_level2)
+            
             out_dec_level2 = torch.cat([out_dec_level2, dec1_param], 1)
             out_dec_level2 = self.noise_level1(out_dec_level2)
             out_dec_level2 = self.reduce_noise_level1(out_dec_level2)
@@ -384,8 +496,24 @@ class PromptIR(nn.Module):
 
         out_dec_level1 = self.refinement(out_dec_level1)
 
-
         out_dec_level1 = self.output(out_dec_level1) + inp_img
 
+        # 如果使用IVPT且需要返回额外信息（训练时），返回tuple
+        # 测试/推理时默认只返回恢复的图像
+        if self.decoder and self.use_ivpt and return_auxiliary:
+            total_consistency_loss = sum(consistency_losses) if consistency_losses else None
+            return out_dec_level1, total_consistency_loss, all_prompts, all_channel_maps
+        else:
+            # 默认情况：只返回恢复的图像（用于测试/推理）
+            return out_dec_level1
 
-        return out_dec_level1
+    def _project_prompt_components(self, prompts, projector):
+        """
+        将 (B, N, H, W) 的概念提示映射为 PromptGenBlock 需要的
+        (B, N, prompt_dim, H, W) 形状。
+        """
+        B, N, H, W = prompts.shape
+        projected = projector(prompts.view(B * N, 1, H, W))
+        prompt_dim = projected.shape[1]
+        projected = projected.view(B, N, prompt_dim, H, W)
+        return projected
