@@ -215,6 +215,8 @@ class OverlapPatchEmbed(nn.Module):
 
 ##########################################################################
 ##---------- Prompt Gen Module -----------------------
+from .prototype_based_prompt import PrototypeBasedPrompt #更改
+
 class PromptGenBlock(nn.Module):
     def __init__(self,prompt_dim=128,prompt_len=5,prompt_size = 96,lin_dim = 192):
         super(PromptGenBlock,self).__init__()
@@ -223,11 +225,21 @@ class PromptGenBlock(nn.Module):
         self.linear_layer = nn.Linear(lin_dim,prompt_len)
         self.conv3x3 = nn.Conv2d(prompt_dim,prompt_dim,kernel_size=3,stride=1,padding=1,bias=False)
         
+        # 初始化 prototype-based prompt 模块
+        # spatial_size 会在第一次 forward 时自动推断，也可以手动指定
+        self.prototype_prompt = PrototypeBasedPrompt(
+            num_prototypes=5, 
+            spatial_size=None,  # 会自动从 feature map 推断 H*W
+            similarity_weight=0.01
+        )
+        
 
     def forward(self,x):
         B,C,H,W = x.shape
         # 生成权重
-        emb = x.mean(dim=(-2,-1))
+        emb = x.mean(dim=(-2,-1))  # 原始 embedding (B, C)
+        # 使用 prototype-based prompt 增强 embedding
+        emb = self.prototype_prompt.apply_to_embedding(x, emb)
         prompt_weights = F.softmax(self.linear_layer(emb),dim=1)
 
         # 先加权求和，再上采样
