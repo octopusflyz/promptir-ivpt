@@ -6,10 +6,11 @@
 #  --resume_from_checkpoint "train_ckpt/my_all3/"\
 #  --batch_size 4
  
-CUDA_VISIBLE_DEVICES="0,1,2,3,4,5" python train.py \
- --derain_dir "/mnt/netdisk2/zhangyf/datasets/RainTrainL_256/" \
- --ckpt_dir "train_ckpt/feature_add/rain_256"\
- --resume_from_checkpoint "train_ckpt/feature_add/rain_256/"\
+CUDA_VISIBLE_DEVICES="1,3,4,7" python train.py \
+ --derain_dir "/mnt/netdisk2/zhangyf/datasets/RainTrainL/" \
+ --ckpt_dir "train_ckpt/feature_add/rain_1v1_cosine"\
+ --resume_from_checkpoint "train_ckpt/feature_add/rain_1v1_cosine/"\
+ --similarity_weight 1 \
  --batch_size 4 \
  --de_type derain \
- --num_gpus 6 
+ --num_gpus 4 

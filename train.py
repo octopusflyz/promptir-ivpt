@@ -2,6 +2,8 @@
 import subprocess  # 用于执行系统命令
 from tqdm import tqdm  # 进度条显示
 import os  # 用于文件操作
+import json  # 用于保存配置
+from datetime import datetime  # 用于时间戳
 
 import torch  # PyTorch深度学习框架
 import torch.nn as nn  # 神经网络模块
@@ -21,9 +23,10 @@ from lightning.pytorch.callbacks import ModelCheckpoint  # 模型检查点回调
 
 # PromptIR模型类，继承自PyTorch Lightning的LightningModule
 class PromptIRModel(pl.LightningModule):
-    def __init__(self):
+    def __init__(self, similarity_weight=0.01):
         super().__init__()
-        self.net = PromptIR(decoder=True)  # 初始化PromptIR网络，启用解码器
+        self.similarity_weight = similarity_weight
+        self.net = PromptIR(decoder=True, similarity_weight=similarity_weight)  # 初始化PromptIR网络，启用解码器
         self.loss_fn  = nn.L1Loss()  # 使用L1损失函数
     
     def forward(self,x):
@@ -58,14 +61,78 @@ class PromptIRModel(pl.LightningModule):
 
 
 
+def save_training_config(opt, config_file_path, git_hash='unknown', git_branch='unknown'):
+    """
+    保存训练配置到txt文件
+    
+    Args:
+        opt: 配置对象
+        config_file_path: 配置文件保存路径
+        git_hash: git commit hash
+        git_branch: git branch name
+    """
+    config_dict = vars(opt)  # 将Namespace转换为字典
+    config_dict['timestamp'] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    config_dict['git_hash'] = git_hash
+    config_dict['git_branch'] = git_branch
+    
+    # 保存为txt格式（人类可读）
+    with open(config_file_path, 'w', encoding='utf-8') as f:
+        f.write("=" * 80 + "\n")
+        f.write("Training Configuration\n")
+        f.write("=" * 80 + "\n\n")
+        f.write(f"Timestamp: {config_dict['timestamp']}\n")
+        f.write(f"Git Hash: {config_dict['git_hash']}\n")
+        f.write(f"Git Branch: {config_dict['git_branch']}\n\n")
+        f.write("-" * 80 + "\n")
+        f.write("Hyperparameters:\n")
+        f.write("-" * 80 + "\n")
+        for key, value in config_dict.items():
+            if key not in ['timestamp', 'git_hash', 'git_branch']:
+                f.write(f"{key}: {value}\n")
+        f.write("\n" + "=" * 80 + "\n")
+    
+    # 同时保存为JSON格式（便于程序读取）
+    json_path = config_file_path.replace('.txt', '.json')
+    with open(json_path, 'w', encoding='utf-8') as f:
+        json.dump(config_dict, f, indent=4, ensure_ascii=False)
+    
+    print(f"Training configuration saved to: {config_file_path}")
+    print(f"Training configuration (JSON) saved to: {json_path}")
+
+
 # 主函数
 def main():
     torch.backends.cudnn.benchmark = True  # 启用优化算法，以提高内存使用效
 
     print("Options")  # 打印选项
     print(opt)  # 显示配置选项
+    
+    # 保存训练配置到文件
+    os.makedirs(opt.ckpt_dir, exist_ok=True)
+    config_file_path = os.path.join(opt.ckpt_dir, "training_config.txt")
+    
+    # 获取git信息（用于wandb和配置文件）
+    try:
+        git_hash = subprocess.check_output(['git', 'rev-parse', 'HEAD']).decode('ascii').strip()
+        git_branch = subprocess.check_output(['git', 'rev-parse', '--abbrev-ref', 'HEAD']).decode('ascii').strip()
+    except:
+        git_hash = 'unknown'
+        git_branch = 'unknown'
+    
+    save_training_config(opt, config_file_path, git_hash, git_branch)
+    
     if opt.wblogger is not None:
-        logger  = WandbLogger(project=opt.wblogger,name="PromptIR-Train")  # 使用Wandb日志记录器
+        # 将配置信息记录到wandb
+        wandb_config = vars(opt).copy()
+        wandb_config['git_hash'] = git_hash
+        wandb_config['git_branch'] = git_branch
+        wandb_config['timestamp'] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        logger  = WandbLogger(
+            project=opt.wblogger,
+            name="PromptIR-Train",
+            config=wandb_config  # 将配置保存到wandb
+        )  # 使用Wandb日志记录器
     else:
         logger = TensorBoardLogger(save_dir = "logs/")  # 使用TensorBoard日志记录器
 
@@ -74,7 +141,7 @@ def main():
     trainloader = DataLoader(trainset, batch_size=opt.batch_size, pin_memory=True, shuffle=True,
                              drop_last=True, num_workers=opt.num_workers)  # 创建训练数据加载器
     
-    model = PromptIRModel()  # 初始化模型
+    model = PromptIRModel(similarity_weight=opt.similarity_weight)  # 初始化模型，传入similarity_weight参数
 
     # 处理checkpoint路径
     ckpt_path = None

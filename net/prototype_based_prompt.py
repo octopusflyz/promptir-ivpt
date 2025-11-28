@@ -6,9 +6,9 @@
 
 逻辑：
 1. 输入 feature map: (B, C, H, W)
-2. prototypes: (B, num_prototypes, H*W) - 每个 prototype 是一个空间特征向量
-3. 将 feature map reshape 为 (B, C, H*W)
-4. 对每个 channel，计算该 channel 的空间特征 (B, H*W) 与所有 prototypes (B, num_prototypes, H*W) 的相似度
+2. prototypes: (1, num_prototypes, H, W) - 以空间网格形式注册
+3. 将 feature map reshape 为 (B, C, H*W)，prototypes reshape 为 (B, num_prototypes, H*W)
+4. 对每个 channel，计算该 channel 的空间特征 (B, H*W) 与所有 prototypes 的相似度
 5. 得到 (B, num_prototypes, C) 的权重分布
 6. 对 prototypes 维度取均值，得到 (B, C) 的向量
 """
@@ -41,50 +41,30 @@ def compute_similarity_batch(feature_map_flat, prototypes_batch):
     feature_expanded = feature_map_flat.unsqueeze(1)  # (B, 1, C, H*W)
     prototypes_expanded = prototypes_batch.unsqueeze(2)  # (B, num_prototypes, 1, H*W)
     
-    # 方法1: 点积相似度（计算两个向量的点积）
-    # 计算: (B, num_prototypes, C, H*W) -> sum over H*W -> (B, num_prototypes, C)
-    similarity_weights = (feature_expanded * prototypes_expanded).sum(dim=3)  # (B, num_prototypes, C)
+    # 余弦相似度（计算两个向量的余弦相似度）
+    # 计算点积: (B, num_prototypes, C, H*W) -> sum over H*W -> (B, num_prototypes, C)
+    dot_product = (feature_expanded * prototypes_expanded).sum(dim=3)  # (B, num_prototypes, C)
     
-    # 如果需要使用余弦相似度，可以取消下面的注释：
-    # feature_norm = torch.norm(feature_map_flat, dim=2, keepdim=True)  # (B, C, 1)
-    # prototypes_norm = torch.norm(prototypes_batch, dim=2, keepdim=True)  # (B, num_prototypes, 1)
-    # feature_norm_expanded = feature_norm.unsqueeze(1)  # (B, 1, C, 1)
-    # prototypes_norm_expanded = prototypes_norm.unsqueeze(2)  # (B, num_prototypes, 1, 1)
-    # similarity_weights = (feature_expanded * prototypes_expanded).sum(dim=3) / (feature_norm_expanded * prototypes_norm_expanded + 1e-8).squeeze(3)
+    # 计算范数
+    feature_norm = torch.norm(feature_map_flat, dim=2, keepdim=True)  # (B, C, 1)
+    prototypes_norm = torch.norm(prototypes_batch, dim=2, keepdim=True)  # (B, num_prototypes, 1)
     
-    # 如果需要使用欧氏距离的负值作为相似度，可以取消下面的注释：
+    # 扩展维度以便广播
+    feature_norm_expanded = feature_norm.unsqueeze(1)  # (B, 1, C, 1)
+    prototypes_norm_expanded = prototypes_norm.unsqueeze(2)  # (B, num_prototypes, 1, 1)
+    
+    # 计算余弦相似度: cos(θ) = (A · B) / (||A|| * ||B||)
+    similarity_weights = dot_product / (feature_norm_expanded * prototypes_norm_expanded + 1e-8).squeeze(3)  # (B, num_prototypes, C)
+    
+    # 其他相似度计算方法（已注释）：
+    # 点积相似度（原方法）：
+    # similarity_weights = (feature_expanded * prototypes_expanded).sum(dim=3)  # (B, num_prototypes, C)
+    
+    # 欧氏距离的负值作为相似度：
     # distance = torch.norm(feature_expanded - prototypes_expanded, dim=3)  # (B, num_prototypes, C)
     # similarity_weights = -distance  # 距离越小，相似度越高
     
     return similarity_weights
-
-
-def compute_similarity(prototype_spatial, feature_channel_spatial):
-    """
-    计算单个 prototype 的空间特征与 feature map 某个 channel 的空间特征的相似度
-    
-    参数:
-        prototype_spatial: torch.Tensor, 形状为 (B, H*W)，某个 prototype 的空间特征
-        feature_channel_spatial: torch.Tensor, 形状为 (B, H*W)，feature map 某个 channel 的空间特征
-    
-    返回:
-        similarity: torch.Tensor, 形状为 (B,)，表示每个 batch 的相似度分数
-    """
-    # 方法1: 点积相似度（计算两个向量的点积）
-    # prototype_spatial: (B, H*W)
-    # feature_channel_spatial: (B, H*W)
-    similarity = (prototype_spatial * feature_channel_spatial).sum(dim=1)  # (B,)
-    
-    # 如果需要使用余弦相似度，可以取消下面的注释：
-    # prototype_norm = torch.norm(prototype_spatial, dim=1, keepdim=True)  # (B, 1)
-    # feature_norm = torch.norm(feature_channel_spatial, dim=1, keepdim=True)  # (B, 1)
-    # similarity = (prototype_spatial * feature_channel_spatial).sum(dim=1) / (prototype_norm * feature_norm + 1e-8).squeeze(1)
-    
-    # 如果需要使用欧氏距离的负值作为相似度，可以取消下面的注释：
-    # distance = torch.norm(prototype_spatial - feature_channel_spatial, dim=1)  # (B,)
-    # similarity = -distance  # 距离越小，相似度越高
-    
-    return similarity
 
 
 class PrototypeBasedPrompt(nn.Module):
@@ -95,31 +75,30 @@ class PrototypeBasedPrompt(nn.Module):
     生成 channel 维度的权重向量，用于增强特征表示。
     
     逻辑：
-    - prototypes 形状: (B, num_prototypes, H*W)
+    - prototypes 形状: (1, num_prototypes, H, W)
     - feature map reshape: (B, C, H, W) -> (B, C, H*W)
     - 对每个 channel，计算与所有 prototypes 的相似度
     - 得到 (B, num_prototypes, C) 的权重分布
     - 对 prototypes 维度取均值，得到 (B, C) 的向量
     """
     
-    def __init__(self, num_prototypes=5, spatial_size=None, similarity_weight=0.001):
+    def __init__(self, num_prototypes=5, spatial_hw=None, similarity_weight=0.01):
         """
         参数:
             num_prototypes: int, prototypes 的数量
-            spatial_size: int, 空间尺寸 H*W（如果为 None，则在第一次 forward 时自动推断）
-            similarity_weight: float, 生成的权重向量与原始 embedding 相加时的权重（默认 0.001）
+            spatial_hw: Tuple[int, int]，原型的空间尺寸 (H, W)，可选；若为 None 则在第一次 forward 时推断
+            similarity_weight: float, 生成的权重向量与原始 embedding 相加时的权重（默认 0.01）
         """
         super(PrototypeBasedPrompt, self).__init__()
         
         self.num_prototypes = num_prototypes
-        self.spatial_size = spatial_size
+        self.spatial_hw = spatial_hw
         self.similarity_weight = similarity_weight
         
-        # 定义 prototypes 参数，形状为 (1, num_prototypes, spatial_size)
-        # 如果 spatial_size 为 None，则在第一次 forward 时初始化
-        # 使用 (1, ...) 而不是 (num_prototypes, ...) 以便在 forward 时广播到 batch 维度
-        if spatial_size is not None:
-            self.prototypes = nn.Parameter(torch.randn(1, num_prototypes, spatial_size))
+        # 定义 prototypes 参数，形状为 (1, num_prototypes, H, W)
+        if spatial_hw is not None:
+            h, w = spatial_hw
+            self.prototypes = nn.Parameter(torch.randn(1, num_prototypes, h, w))
         else:
             self.prototypes = None
     
@@ -138,25 +117,33 @@ class PrototypeBasedPrompt(nn.Module):
         
         # 如果 prototypes 未初始化，则根据 feature map 的空间尺寸初始化
         if self.prototypes is None:
-            # 创建并注册参数，形状为 (1, num_prototypes, spatial_size)
-            self.prototypes = nn.Parameter(torch.randn(1, self.num_prototypes, spatial_size, device=feature_map.device))
-            # 注册参数到模块中，以便在训练时能够被优化器追踪
+            self.prototypes = nn.Parameter(
+                torch.randn(1, self.num_prototypes, H, W, device=feature_map.device)
+            )
             self.register_parameter('prototypes', self.prototypes)
-            self.spatial_size = spatial_size
+            self.spatial_hw = (H, W)
+
+        proto_H, proto_W = self.prototypes.shape[-2:]
+        if proto_H == H and proto_W == W:
+            prototypes_current = self.prototypes
         else:
-            # 确保 prototypes 的空间尺寸与 feature map 匹配
-            assert self.prototypes.shape[2] == spatial_size, \
-                f"Prototypes spatial size ({self.prototypes.shape[2]}) must match feature map spatial size ({spatial_size})"
+            # 临时插值到当前特征图尺寸，不修改训练得到的参数
+            prototypes_current = F.interpolate(
+                self.prototypes,
+                size=(H, W),
+                mode="bilinear",
+                align_corners=False
+            )
         
         # 将 feature map reshape 为 (B, C, H*W)
         feature_map_flat = feature_map.view(B, C, spatial_size)  # (B, C, H*W)
         
-        # 将 prototypes 广播到 batch 维度: (1, num_prototypes, H*W) -> (B, num_prototypes, H*W)
-        prototypes_batch = self.prototypes.expand(B, -1, -1)  # (B, num_prototypes, H*W)
+        # 将 prototypes 广播到 batch 维度并展平
+        prototypes_batch = prototypes_current.expand(B, -1, -1, -1)  # (B, num_prototypes, H, W)
+        prototypes_flat = prototypes_batch.reshape(B, self.num_prototypes, spatial_size)  # (B, num_prototypes, H*W)
         
         # 使用相似度计算函数计算权重: (B, num_prototypes, C)
-        # 这个函数可以单独修改，便于后续调整相似度计算方式
-        similarity_weights = compute_similarity_batch(feature_map_flat, prototypes_batch)
+        similarity_weights = compute_similarity_batch(feature_map_flat, prototypes_flat)
         
         # 对 prototypes 维度取均值，得到 B x C 的向量
         # 注意：这里不对每个 prototype 进行归一化，因为确实可能某个 prototype 比另一些更相似
@@ -188,7 +175,7 @@ class PrototypeBasedPrompt(nn.Module):
         自定义加载逻辑，处理 prototypes 参数的加载
         
         当从 checkpoint 加载时，如果 checkpoint 中包含 prototypes 参数但当前模型中没有
-        （因为 spatial_size=None 时 prototypes 在 __init__ 中为 None），
+        （因为 spatial_hw=None 时 prototypes 在 __init__ 中为 None），
         则先创建该参数，然后再加载。
         
         参数:
@@ -213,7 +200,7 @@ class PrototypeBasedPrompt(nn.Module):
                 # 创建并注册参数
                 self.prototypes = nn.Parameter(torch.empty(prototypes_shape))
                 self.register_parameter('prototypes', self.prototypes)
-                self.spatial_size = prototypes_shape[2]
+                self.spatial_hw = (prototypes_shape[-2], prototypes_shape[-1])
         
         # 调用父类方法继续加载（这会实际加载参数值）
         super(PrototypeBasedPrompt, self)._load_from_state_dict(
@@ -230,8 +217,8 @@ class PrototypeBasedPrompt(nn.Module):
 # # 注意：spatial_size 会在第一次 forward 时自动推断，也可以手动指定
 # self.prototype_prompt = PrototypeBasedPrompt(
 #     num_prototypes=5, 
-#     spatial_size=None,  # 会自动从 feature map 推断 H*W
-#     similarity_weight=0.001
+#     spatial_hw=None,  # 会自动从 feature map 推断 (H, W)
+#     similarity_weight=0.01
 # )
 # 
 # # 在 forward 方法中使用：

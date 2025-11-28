@@ -30,6 +30,7 @@ parser.add_argument("--ckpt_dir",type=str,default="train_ckpt",help = "Name of t
 parser.add_argument("--num_gpus",type=int,default= 4,help = "Number of GPUs to use for training")
 parser.add_argument("--save_every_n_epochs",type=int,default=1,help = "Save checkpoint every N epochs")
 parser.add_argument("--resume_from_checkpoint",type=str,default="train_ckpt/",help = "Path to checkpoint to resume training from")
+parser.add_argument("--similarity_weight",type=float,default=0.01,help = "Similarity weight for prototype-based prompt (default: 0.01)")
 
 options = parser.parse_args()
 
