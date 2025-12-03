@@ -57,48 +57,91 @@ class PromptIRModel(pl.LightningModule):
         return [optimizer],[scheduler]  # 返回优化器和调度器
 
 
-
-
-
-
-def save_training_config(opt, config_file_path, git_hash='unknown', git_branch='unknown'):
+def save_training_config(opt, config_file_path):
     """
-    保存训练配置到txt文件
+    保存训练配置到文件，包括超参数和关键代码文件内容
     
     Args:
         opt: 配置对象
         config_file_path: 配置文件保存路径
-        git_hash: git commit hash
-        git_branch: git branch name
     """
     config_dict = vars(opt)  # 将Namespace转换为字典
     config_dict['timestamp'] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-    config_dict['git_hash'] = git_hash
-    config_dict['git_branch'] = git_branch
+    
+    # 读取关键代码文件内容
+    code_files = {
+        'net/model.py': 'net/model.py',
+        'net/prototype_based_prompt.py': 'net/prototype_based_prompt.py'
+    }
+    
+    code_contents = {}
+    # 获取当前脚本所在目录（workspace/restoration/PromptIR+IVPT）
+    current_dir = os.path.dirname(os.path.abspath(__file__))
+    
+    for key, file_path in code_files.items():
+        try:
+            # 尝试多种路径
+            possible_paths = [
+                file_path,  # 相对路径
+                os.path.join(current_dir, file_path),  # 基于train.py所在目录
+            ]
+            
+            content = None
+            for path in possible_paths:
+                abs_path = os.path.abspath(path)
+                if os.path.exists(abs_path):
+                    with open(abs_path, 'r', encoding='utf-8') as f:
+                        content = f.read()
+                    break
+            
+            if content is not None:
+                code_contents[key] = content
+            else:
+                code_contents[key] = f"File not found: {file_path}"
+        except Exception as e:
+            code_contents[key] = f"Error reading file {file_path}: {str(e)}"
+    
+    config_dict['code_files'] = code_contents
     
     # 保存为txt格式（人类可读）
     with open(config_file_path, 'w', encoding='utf-8') as f:
         f.write("=" * 80 + "\n")
         f.write("Training Configuration\n")
         f.write("=" * 80 + "\n\n")
-        f.write(f"Timestamp: {config_dict['timestamp']}\n")
-        f.write(f"Git Hash: {config_dict['git_hash']}\n")
-        f.write(f"Git Branch: {config_dict['git_branch']}\n\n")
+        f.write(f"Timestamp: {config_dict['timestamp']}\n\n")
         f.write("-" * 80 + "\n")
         f.write("Hyperparameters:\n")
         f.write("-" * 80 + "\n")
         for key, value in config_dict.items():
-            if key not in ['timestamp', 'git_hash', 'git_branch']:
+            if key not in ['timestamp', 'code_files']:
                 f.write(f"{key}: {value}\n")
+        
+        # 保存代码文件内容
         f.write("\n" + "=" * 80 + "\n")
+        f.write("Code Files Content\n")
+        f.write("=" * 80 + "\n\n")
+        for file_key, content in code_contents.items():
+            f.write(f"\n{'=' * 80}\n")
+            f.write(f"File: {file_key}\n")
+            f.write(f"{'=' * 80}\n\n")
+            f.write(content)
+            f.write(f"\n\n{'=' * 80}\n")
     
     # 同时保存为JSON格式（便于程序读取）
     json_path = config_file_path.replace('.txt', '.json')
+    # JSON中只保存超参数，代码内容在txt文件中
+    json_dict = {k: v for k, v in config_dict.items() if k != 'code_files'}
+    json_dict['code_files'] = list(code_contents.keys())  # 只保存文件名列表
+    
     with open(json_path, 'w', encoding='utf-8') as f:
-        json.dump(config_dict, f, indent=4, ensure_ascii=False)
+        json.dump(json_dict, f, indent=4, ensure_ascii=False)
     
     print(f"Training configuration saved to: {config_file_path}")
     print(f"Training configuration (JSON) saved to: {json_path}")
+    print(f"Code files saved: {list(code_contents.keys())}")
+
+
+
 
 
 # 主函数
@@ -111,28 +154,10 @@ def main():
     # 保存训练配置到文件
     os.makedirs(opt.ckpt_dir, exist_ok=True)
     config_file_path = os.path.join(opt.ckpt_dir, "training_config.txt")
-    
-    # 获取git信息（用于wandb和配置文件）
-    try:
-        git_hash = subprocess.check_output(['git', 'rev-parse', 'HEAD']).decode('ascii').strip()
-        git_branch = subprocess.check_output(['git', 'rev-parse', '--abbrev-ref', 'HEAD']).decode('ascii').strip()
-    except:
-        git_hash = 'unknown'
-        git_branch = 'unknown'
-    
-    save_training_config(opt, config_file_path, git_hash, git_branch)
+    save_training_config(opt, config_file_path)
     
     if opt.wblogger is not None:
-        # 将配置信息记录到wandb
-        wandb_config = vars(opt).copy()
-        wandb_config['git_hash'] = git_hash
-        wandb_config['git_branch'] = git_branch
-        wandb_config['timestamp'] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-        logger  = WandbLogger(
-            project=opt.wblogger,
-            name="PromptIR-Train",
-            config=wandb_config  # 将配置保存到wandb
-        )  # 使用Wandb日志记录器
+        logger  = WandbLogger(project=opt.wblogger,name="PromptIR-Train")  # 使用Wandb日志记录器
     else:
         logger = TensorBoardLogger(save_dir = "logs/")  # 使用TensorBoard日志记录器
 
