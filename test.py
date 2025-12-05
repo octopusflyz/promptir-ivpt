@@ -134,7 +134,7 @@ if __name__ == '__main__':
 
     # 数据集分割
     denoise_splits = ["bsd68/"]  # 去噪数据集分割
-    derain_splits = ["Rain100H/"]  # 去雨数据集分割
+    derain_splits = ["RainTestH/"]  # 去雨数据集分割
 
     denoise_tests = []  # 去噪测试数据集列表
     derain_tests = []  # 去雨测试数据集列表

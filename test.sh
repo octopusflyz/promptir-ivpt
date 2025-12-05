@@ -19,5 +19,5 @@
  --denoise_path "/mnt/netdisk2/zhangyf/datasets/Denoise/test/BSD68/" \
  --derain_path "/mnt/netdisk2/zhangyf/datasets/" \
  --dehaze_path "/mnt/netdisk2/zhangyf/datasets/SOTS/outdoor/" \
- --ckpt_name "1v1_cosine.ckpt" \
- --output_path "output/feature_add_interpolate/1v1_cosine/Rain100H/"
+ --ckpt_name "rainH_1v1_dot.ckpt" \
+ --output_path "output/feature_add_interpolate/TrainH/1v1_dot/"
