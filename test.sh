@@ -20,4 +20,4 @@
  --derain_path "/mnt/netdisk2/zhangyf/datasets/" \
  --dehaze_path "/mnt/netdisk2/zhangyf/datasets/SOTS/outdoor/" \
  --ckpt_name "rainH_1v1_dot.ckpt" \
- --output_path "output/feature_add_interpolate/TrainH/1v1_dot/"
+ --output_path "output/no_tile/H_1v1_dot/" 

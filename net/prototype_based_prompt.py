@@ -17,6 +17,10 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+# 固定常量：similarity_weight（固定值，确保模型结构一致）
+# 如需修改，请直接修改这里的值，不要从外部传入参数
+SIMILARITY_WEIGHT = 1
+
 
 def compute_similarity_batch(feature_map_flat, prototypes_batch):
     """
@@ -81,25 +85,30 @@ class PrototypeBasedPrompt(nn.Module):
     - 对 prototypes 维度取均值，得到 (B, C) 的向量
     """
     
-    def __init__(self, num_prototypes=5, spatial_hw=None, similarity_weight=0.01):
+    def __init__(self, num_prototypes=5, spatial_hw=None):
         """
         参数:
             num_prototypes: int, prototypes 的数量
-            spatial_hw: Tuple[int, int]，原型的空间尺寸 (H, W)，可选；若为 None 则在第一次 forward 时推断
-            similarity_weight: float, 生成的权重向量与原始 embedding 相加时的权重（默认 0.01）
+            spatial_hw: Tuple[int, int]，原型的空间尺寸 (H, W)，可选；若为 None 则使用默认尺寸
         """
         super(PrototypeBasedPrompt, self).__init__()
         
         self.num_prototypes = num_prototypes
-        self.spatial_hw = spatial_hw
-        self.similarity_weight = similarity_weight
+        # 直接使用固定常量，不再通过参数传入，确保模型结构固定
+        self.similarity_weight = SIMILARITY_WEIGHT
         
         # 定义 prototypes 参数，形状为 (1, num_prototypes, H, W)
+        # 为了确保参数顺序一致，必须总是初始化 prototypes，不能动态创建
         if spatial_hw is not None:
             h, w = spatial_hw
-            self.prototypes = nn.Parameter(torch.randn(1, num_prototypes, h, w))
         else:
-            self.prototypes = None
+            # 如果未指定，使用默认尺寸 64x64（对应 prompt1 的 prompt_size）
+            # 这确保了参数总是存在，避免动态创建导致参数顺序不一致
+            h, w = 64, 64
+        
+        self.spatial_hw = (h, w)
+        # 总是在 __init__ 时初始化，确保参数顺序一致
+        self.prototypes = nn.Parameter(torch.randn(1, num_prototypes, h, w))
     
     def forward(self, feature_map):
         """
@@ -114,14 +123,9 @@ class PrototypeBasedPrompt(nn.Module):
         B, C, H, W = feature_map.shape
         spatial_size = H * W
         
-        # 如果 prototypes 未初始化，则根据 feature map 的空间尺寸初始化
-        if self.prototypes is None:
-            self.prototypes = nn.Parameter(
-                torch.randn(1, self.num_prototypes, H, W, device=feature_map.device)
-            )
-            self.register_parameter('prototypes', self.prototypes)
-            self.spatial_hw = (H, W)
-
+        # prototypes 已经在 __init__ 时初始化，不需要动态创建
+        # 这确保了参数顺序一致，避免优化器状态不匹配的问题
+        
         proto_H, proto_W = self.prototypes.shape[-2:]
         if proto_H == H and proto_W == W:
             prototypes_current = self.prototypes

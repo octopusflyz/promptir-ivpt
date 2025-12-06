@@ -23,10 +23,11 @@ from lightning.pytorch.callbacks import ModelCheckpoint  # 模型检查点回调
 
 # PromptIR模型类，继承自PyTorch Lightning的LightningModule
 class PromptIRModel(pl.LightningModule):
-    def __init__(self, similarity_weight=0.01):
+    def __init__(self):
         super().__init__()
-        self.similarity_weight = similarity_weight
-        self.net = PromptIR(decoder=True, similarity_weight=similarity_weight)  # 初始化PromptIR网络，启用解码器
+        # 使用全局变量SIMILARITY_WEIGHT，不再通过参数传入
+        # 这样确保模型初始化时总是使用相同的值，参数顺序一致
+        self.net = PromptIR(decoder=True)  # 使用全局变量SIMILARITY_WEIGHT
         self.loss_fn  = nn.L1Loss()  # 使用L1损失函数
     
     def forward(self,x):
@@ -166,7 +167,9 @@ def main():
     trainloader = DataLoader(trainset, batch_size=opt.batch_size, pin_memory=True, shuffle=True,
                              drop_last=True, num_workers=opt.num_workers)  # 创建训练数据加载器
     
-    model = PromptIRModel(similarity_weight=opt.similarity_weight)  # 初始化模型，传入similarity_weight参数
+    # 先初始化模型，确保模型结构在查找checkpoint之前就已经确定
+    # 这样可以确保参数顺序一致，与 PromptIR 项目的做法一致
+    model = PromptIRModel()
 
     # 处理checkpoint路径
     ckpt_path = None

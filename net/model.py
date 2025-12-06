@@ -218,7 +218,7 @@ class OverlapPatchEmbed(nn.Module):
 from .prototype_based_prompt import PrototypeBasedPrompt #更改
 
 class PromptGenBlock(nn.Module):
-    def __init__(self,prompt_dim=128,prompt_len=5,prompt_size = 96,lin_dim = 192,similarity_weight=0.01):
+    def __init__(self,prompt_dim=128,prompt_len=5,prompt_size = 96,lin_dim = 192):
         super(PromptGenBlock,self).__init__()
         # 从浅到深层（1 5 64 64 64） （1 5 128 32 32） （1 5 320 16 16）
         self.prompt_param = nn.Parameter(torch.rand(1,prompt_len,prompt_dim,prompt_size,prompt_size))
@@ -226,11 +226,12 @@ class PromptGenBlock(nn.Module):
         self.conv3x3 = nn.Conv2d(prompt_dim,prompt_dim,kernel_size=3,stride=1,padding=1,bias=False)
         
         # 初始化 prototype-based prompt 模块
-        # spatial_size 会在第一次 forward 时自动推断，也可以手动指定
+        # 传入 prompt_size 作为 spatial_hw，确保 prototypes 参数在初始化时就被创建
+        # 这避免了动态创建参数导致的参数顺序不一致问题
+        # PrototypeBasedPrompt 内部直接使用固定常量 SIMILARITY_WEIGHT，确保模型结构固定
         self.prototype_prompt = PrototypeBasedPrompt(
             num_prototypes=5, 
-            spatial_hw=None,  # 会自动从 feature map 推断 (H, W)
-            similarity_weight=similarity_weight
+            spatial_hw=(prompt_size, prompt_size)  # 使用 prompt_size 确保参数总是初始化
         )
         
 
@@ -273,7 +274,6 @@ class PromptIR(nn.Module):
         bias = False,
         LayerNorm_type = 'WithBias',   ## Other option 'BiasFree'
         decoder = False,
-        similarity_weight = 0.01,
     ):
 
         super(PromptIR, self).__init__()
@@ -284,9 +284,10 @@ class PromptIR(nn.Module):
         self.decoder = decoder
         
         if self.decoder:
-            self.prompt1 = PromptGenBlock(prompt_dim=64,prompt_len=5,prompt_size = 64,lin_dim = 96,similarity_weight=similarity_weight)
-            self.prompt2 = PromptGenBlock(prompt_dim=128,prompt_len=5,prompt_size = 32,lin_dim = 192,similarity_weight=similarity_weight)
-            self.prompt3 = PromptGenBlock(prompt_dim=320,prompt_len=5,prompt_size = 16,lin_dim = 384,similarity_weight=similarity_weight)
+            # PromptGenBlock 内部使用固定常量，确保模型结构固定
+            self.prompt1 = PromptGenBlock(prompt_dim=64,prompt_len=5,prompt_size = 64,lin_dim = 96)
+            self.prompt2 = PromptGenBlock(prompt_dim=128,prompt_len=5,prompt_size = 32,lin_dim = 192)
+            self.prompt3 = PromptGenBlock(prompt_dim=320,prompt_len=5,prompt_size = 16,lin_dim = 384)
         
         
         self.chnl_reduce1 = nn.Conv2d(64,64,kernel_size=1,bias=bias)
