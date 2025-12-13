@@ -14,10 +14,10 @@
 #  --ckpt_name "epoch=85-step=765572.ckpt" \
 #  --output_path "output/all/origin/85"
 
- CUDA_VISIBLE_DEVICES=1 python test.py \
- --mode 1 \
+ CUDA_VISIBLE_DEVICES=2 python test.py \
+ --mode 3 \
  --denoise_path "/mnt/netdisk2/zhangyf/datasets/Denoise/test/BSD68/" \
  --derain_path "/mnt/netdisk2/zhangyf/datasets/" \
  --dehaze_path "/mnt/netdisk2/zhangyf/datasets/SOTS/outdoor/" \
- --ckpt_name "rainH_1v1_dot.ckpt" \
- --output_path "output/no_tile/H_1v1_dot/" 
+ --ckpt_name "15p_all3_1v1_dot.ckpt" \
+ --output_path "output/all3/L_15p_1v1_dot/" 

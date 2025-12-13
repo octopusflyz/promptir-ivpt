@@ -230,7 +230,7 @@ class PromptGenBlock(nn.Module):
         # 这避免了动态创建参数导致的参数顺序不一致问题
         # PrototypeBasedPrompt 内部直接使用固定常量 SIMILARITY_WEIGHT，确保模型结构固定
         self.prototype_prompt = PrototypeBasedPrompt(
-            num_prototypes=5, 
+            num_prototypes=5, #改成15 
             spatial_hw=(prompt_size, prompt_size)  # 使用 prompt_size 确保参数总是初始化
         )
         

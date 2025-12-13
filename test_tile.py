@@ -122,9 +122,16 @@ def tile_eval_gaussian(model, input_, tile=128, tile_overlap=32, gaussian_sigma=
 
     # 创建混合权重掩码：只在重叠区域使用高斯权重，非重叠区域使用均匀权重
     if gaussian_sigma is None:
-        # 使用更大的sigma值，使权重分布更均匀，确保边缘也有合理的权重
-        # 使用 tile/4.0 而不是 tile_overlap/3.0，避免边缘权重过低
-        gaussian_sigma = tile / 4.0
+        # 根据overlap大小自适应调整sigma值，使权重分布更合理
+        # overlap越大，使用更大的sigma使权重分布更平滑
+        if tile_overlap >= 64:
+            gaussian_sigma = tile_overlap / 2.0  # overlap=64时，sigma=32，使权重更均匀
+        elif tile_overlap >= 48:
+            gaussian_sigma = tile_overlap / 2.5  # overlap=48时，sigma≈19.2
+        elif tile_overlap >= 32:
+            gaussian_sigma = tile / 4.0  # overlap=32时，sigma=32（默认值）
+        else:
+            gaussian_sigma = tile / 4.0  # 默认值
     
     # 创建坐标网格
     y = torch.arange(tile, dtype=torch.float32, device=input_.device)
@@ -179,8 +186,266 @@ def tile_eval_gaussian(model, input_, tile=128, tile_overlap=32, gaussian_sigma=
     return restored
 
 
+# 网格中心裁剪策略（优化版）：每个窗口划分为4×4网格，只保留中间2×2网格
+# 步长 = center_size（64），确保相邻窗口的中心区域连续，边缘窗口使用完整窗口覆盖
+def tile_eval_grid_center(model, input_, tile=128, grid_size=4, center_grids=2, stride_ratio=0.75):
+    """
+    网格中心裁剪策略（优化版）
+    - tile: 窗口大小（默认128）
+    - grid_size: 网格划分（默认4×4）
+    - center_grids: 保留的中心网格数（默认2×2）
+    - stride_ratio: 已废弃，步长现在固定为 center_size 以确保中心区域连续
+    """
+    b, c, h, w = input_.shape
+    tile = min(tile, h, w)
+    assert tile % 8 == 0, "tile size should be multiple of 8"
+    assert tile % grid_size == 0, "tile should be divisible by grid_size"
+    
+    # 计算每个网格的大小
+    grid_cell_size = tile // grid_size  # 128 // 4 = 32
+    
+    # 计算中心区域的偏移量和大小
+    center_offset = (grid_size - center_grids) // 2 * grid_cell_size  # (4-2)//2 * 32 = 32
+    center_size = center_grids * grid_cell_size  # 2 * 32 = 64
+    
+    # 计算步长：使用 center_size 作为步长，确保相邻窗口的中心区域连续
+    # 窗口在位置 h_idx，中心区域从 h_idx+32 到 h_idx+96
+    # 下一个窗口应该在 h_idx+64，中心区域从 h_idx+64+32=96 开始，正好连续
+    stride = center_size  # 64，而不是 tile * stride_ratio
+    
+    # 初始化输出和覆盖标记
+    restored = torch.zeros(b, c, h, w).type_as(input_)
+    covered = torch.zeros(b, 1, h, w, dtype=torch.bool, device=input_.device)
+    
+    # 生成窗口索引：使用 center_size 作为步长，确保中心区域连续
+    # 从 0 开始，每次移动 center_size，最后一个窗口位置确保覆盖到边界
+    if h > tile:
+        h_idx_list = list(range(0, h-tile, stride)) + [h-tile]
+    else:
+        h_idx_list = [0]
+    
+    if w > tile:
+        w_idx_list = list(range(0, w-tile, stride)) + [w-tile]
+    else:
+        w_idx_list = [0]
+    
+    # 处理所有窗口
+    for h_idx in h_idx_list:
+        for w_idx in w_idx_list:
+            # 提取窗口
+            in_patch = input_[..., h_idx:h_idx+tile, w_idx:w_idx+tile]
+            out_patch = model(in_patch)
+            
+            # 判断是否为边缘窗口（第一行、最后一行、第一列、最后一列）
+            is_first_row = (h_idx == 0)
+            is_last_row = (h_idx == h_idx_list[-1])
+            is_first_col = (w_idx == 0)
+            is_last_col = (w_idx == w_idx_list[-1])
+            
+            # 边缘窗口：按网格级别处理
+            # 每个窗口划分为 4×4 网格，中心 2×2 网格一定保留
+            # 角落窗口：保留两条边上的网格
+            #   - 左上角：(0,0), (0,1), (0,2), (1,0), (2,0)
+            #   - 左下角：(1,0), (2,0), (3,0), (3,1), (3,2)
+            #   - 右上角：(0,1), (0,2), (0,3), (1,3), (2,3)
+            #   - 右下角：(1,3), (2,3), (3,1), (3,2), (3,3)
+            # 边界窗口：保留一条边上的中间两个网格（如左边中间保留 (0,1), (0,2)）
+            if is_first_row or is_last_row or is_first_col or is_last_col:
+                # 计算中心区域在窗口中的位置（网格 [1,1], [1,2], [2,1], [2,2]）
+                center_h_start_in_win = center_offset  # 32
+                center_h_end_in_win = center_offset + center_size  # 96
+                center_w_start_in_win = center_offset  # 32
+                center_w_end_in_win = center_offset + center_size  # 96
+                
+                # 计算中心区域在图像中的位置
+                center_h_start_img = h_idx + center_offset
+                center_h_end_img = min(h, h_idx + center_offset + center_size)
+                center_w_start_img = w_idx + center_offset
+                center_w_end_img = min(w, w_idx + center_offset + center_size)
+                
+                # 1. 先处理中心 2×2 网格（一定保留）
+                center_patch_h = center_h_end_img - center_h_start_img
+                center_patch_w = center_w_end_img - center_w_start_img
+                center_patch = out_patch[..., 
+                                         center_h_start_in_win:center_h_start_in_win + center_patch_h,
+                                         center_w_start_in_win:center_w_start_in_win + center_patch_w]
+                restored[..., center_h_start_img:center_h_end_img, center_w_start_img:center_w_end_img] = center_patch
+                covered[..., center_h_start_img:center_h_end_img, center_w_start_img:center_w_end_img] = True
+                
+                # 2. 处理边缘网格
+                # 判断是否为角落窗口
+                is_corner = (is_first_row or is_last_row) and (is_first_col or is_last_col)
+                
+                # 遍历窗口内的每个网格
+                for grid_i in range(grid_size):
+                    for grid_j in range(grid_size):
+                        # 计算网格在窗口中的位置
+                        grid_h_start_in_win = grid_i * grid_cell_size
+                        grid_h_end_in_win = min(tile, (grid_i + 1) * grid_cell_size)
+                        grid_w_start_in_win = grid_j * grid_cell_size
+                        grid_w_end_in_win = min(tile, (grid_j + 1) * grid_cell_size)
+                        
+                        # 计算网格在图像中的位置
+                        grid_h_start_img = h_idx + grid_h_start_in_win
+                        grid_h_end_img = min(h, h_idx + grid_h_end_in_win)
+                        grid_w_start_img = w_idx + grid_w_start_in_win
+                        grid_w_end_img = min(w, w_idx + grid_w_end_in_win)
+                        
+                        # 跳过中心 2×2 网格（已经处理过）
+                        if (center_h_start_in_win <= grid_h_start_in_win < center_h_end_in_win and
+                            center_w_start_in_win <= grid_w_start_in_win < center_w_end_in_win):
+                            continue
+                        
+                        # 判断该网格是否应该保留
+                        should_keep = False
+                        
+                        if is_corner:
+                            # 角落窗口：根据具体位置选择不同的网格
+                            if is_first_row and is_first_col:
+                                # 左上角：(0,0), (0,1), (0,2), (1,0), (2,0)
+                                if grid_i == 0 and grid_j < 3:  # 第一行的前三个网格
+                                    should_keep = True
+                                elif grid_j == 0 and grid_i > 0 and grid_i < 3:  # 第一列的前两个网格（排除第一行）
+                                    should_keep = True
+                            elif is_last_row and is_first_col:
+                                # 左下角：(1,0), (2,0), (3,0), (3,1), (3,2)
+                                if grid_i == grid_size - 1 and grid_j < 3:  # 最后一行的前三个网格
+                                    should_keep = True
+                                elif grid_j == 0 and grid_i > 0 and grid_i < grid_size - 1:  # 第一列的前两个网格（排除最后一行）
+                                    should_keep = True
+                            elif is_first_row and is_last_col:
+                                # 右上角：(0,1), (0,2), (0,3), (1,3), (2,3)
+                                if grid_i == 0 and grid_j > 0:  # 第一行的后三个网格
+                                    should_keep = True
+                                elif grid_j == grid_size - 1 and grid_i > 0 and grid_i < 3:  # 最后一列的前两个网格（排除第一行）
+                                    should_keep = True
+                            elif is_last_row and is_last_col:
+                                # 右下角：(1,3), (2,3), (3,1), (3,2), (3,3)
+                                if grid_i == grid_size - 1 and grid_j > 0:  # 最后一行的后三个网格
+                                    should_keep = True
+                                elif grid_j == grid_size - 1 and grid_i > 0 and grid_i < grid_size - 1:  # 最后一列的前两个网格（排除最后一行）
+                                    should_keep = True
+                        else:
+                            # 边界窗口（非角落）：只保留一条边上的中间两个网格
+                            if is_first_row:
+                                # 第一行的中间两个网格（grid_j = 1, 2，即 [0,1] 和 [0,2]）
+                                if grid_i == 0 and grid_j in [1, 2]:
+                                    should_keep = True
+                            elif is_last_row:
+                                # 最后一行的中间两个网格（grid_j = 1, 2，即 [3,1] 和 [3,2]）
+                                if grid_i == grid_size - 1 and grid_j in [1, 2]:
+                                    should_keep = True
+                            
+                            if is_first_col:
+                                # 第一列的中间两个网格（grid_i = 1, 2，即 [1,0] 和 [2,0]）
+                                if grid_j == 0 and grid_i in [1, 2]:
+                                    should_keep = True
+                            elif is_last_col:
+                                # 最后一列的中间两个网格（grid_i = 1, 2，即 [1,3] 和 [2,3]）
+                                if grid_j == grid_size - 1 and grid_i in [1, 2]:
+                                    should_keep = True
+                        
+                        # 如果应该保留，则填充该网格
+                        if should_keep:
+                            # 提取该网格的内容
+                            grid_patch_h = grid_h_end_img - grid_h_start_img
+                            grid_patch_w = grid_w_end_img - grid_w_start_img
+                            grid_patch = out_patch[..., 
+                                                  grid_h_start_in_win:grid_h_start_in_win + grid_patch_h,
+                                                  grid_w_start_in_win:grid_w_start_in_win + grid_patch_w]
+                            
+                            # 检查该网格区域是否已被覆盖
+                            grid_covered = covered[..., grid_h_start_img:grid_h_end_img, grid_w_start_img:grid_w_end_img]
+                            
+                            # 只填充未覆盖的部分
+                            if not grid_covered.all():
+                                grid_uncovered = ~grid_covered
+                                grid_uncovered_expanded = grid_uncovered.expand(-1, grid_patch.shape[1], -1, -1)
+                                
+                                restored[..., grid_h_start_img:grid_h_end_img, grid_w_start_img:grid_w_end_img] = torch.where(
+                                    grid_uncovered_expanded,
+                                    grid_patch,
+                                    restored[..., grid_h_start_img:grid_h_end_img, grid_w_start_img:grid_w_end_img]
+                                )
+                                covered[..., grid_h_start_img:grid_h_end_img, grid_w_start_img:grid_w_end_img] = True
+            else:
+                # 内部窗口：优先使用中心 2×2 网格区域
+                center_patch = out_patch[..., center_offset:center_offset+center_size,
+                                          center_offset:center_offset+center_size]
+                
+                # 计算中心区域在原始图像中的位置
+                h_start_center = h_idx + center_offset
+                h_end_center = min(h, h_start_center + center_size)
+                w_start_center = w_idx + center_offset
+                w_end_center = min(w, w_start_center + center_size)
+                
+                # 调整patch大小以适应边界
+                patch_h_size = h_end_center - h_start_center
+                patch_w_size = w_end_center - w_start_center
+                
+                center_patch_cropped = center_patch[..., :patch_h_size, :patch_w_size]
+                
+                # 直接赋值中心区域（因为中心区域不重叠）
+                restored[..., h_start_center:h_end_center, w_start_center:w_end_center] = center_patch_cropped
+                covered[..., h_start_center:h_end_center, w_start_center:w_end_center] = True
+                
+                # 填充窗口范围内的未覆盖区域（用窗口的对应部分）
+                h_start_win = h_idx
+                h_end_win = min(h, h_idx + tile)
+                w_start_win = w_idx
+                w_end_win = min(w, w_idx + tile)
+                
+                # 检查窗口范围内是否有未覆盖的像素（向量化操作）
+                win_covered = covered[..., h_start_win:h_end_win, w_start_win:w_end_win]  # [b, 1, h_win, w_win]
+                win_uncovered = ~win_covered  # [b, 1, h_win, w_win]
+                
+                if win_uncovered.any():
+                    # 提取窗口的对应区域
+                    win_patch = out_patch[..., :h_end_win-h_start_win, :w_end_win-w_start_win]
+                    
+                    # 向量化填充：只填充未覆盖的部分
+                    # win_uncovered: [b, 1, h_win, w_win], win_patch: [b, c, h_win, w_win]
+                    # 使用掩码直接赋值，避免循环
+                    win_uncovered_expanded = win_uncovered.expand(-1, win_patch.shape[1], -1, -1)  # [b, c, h_win, w_win]
+                    restored[..., h_start_win:h_end_win, w_start_win:w_end_win] = torch.where(
+                        win_uncovered_expanded,
+                        win_patch,
+                        restored[..., h_start_win:h_end_win, w_start_win:w_end_win]
+                    )
+                    covered[..., h_start_win:h_end_win, w_start_win:w_end_win] = True
+    
+    # 检查是否还有未覆盖区域（理论上不应该有，但保留检查）
+    uncovered = ~covered.squeeze(1)  # [b, h, w]
+    
+    if uncovered.any():
+        # 如果还有未覆盖区域，使用最近邻填充（但这种情况应该很少）
+        print(f"Warning: {uncovered.sum().item()} pixels still uncovered, using nearest neighbor fill")
+        for b_idx in range(b):
+            uncovered_mask = uncovered[b_idx]
+            if not uncovered_mask.any():
+                continue
+            
+            uncovered_coords = torch.nonzero(uncovered_mask, as_tuple=False)
+            
+            # 简化的最近邻填充：使用最近的已覆盖像素
+            for coord in uncovered_coords:
+                y, x = coord[0].item(), coord[1].item()
+                
+                # 找到最近的已覆盖像素
+                covered_mask = covered[b_idx, 0]
+                covered_coords = torch.nonzero(covered_mask, as_tuple=False).float()
+                
+                if covered_coords.shape[0] > 0:
+                    distances = torch.norm(covered_coords - torch.tensor([[y, x]], device=covered_coords.device), dim=1)
+                    nearest_idx = distances.argmin()
+                    nearest_y, nearest_x = covered_coords[nearest_idx].long()
+                    restored[b_idx, :, y, x] = restored[b_idx, :, nearest_y, nearest_x]
+    
+    return restored.clamp(0, 1)
+
+
 # 去噪测试函数（使用分块方法）
-def test_Denoise_tile(net, dataset, sigma=15, tile_size=128, tile_overlap=32):
+def test_Denoise_tile(net, dataset, sigma=15, tile_size=128, tile_overlap=32, stitch_method='gaussian'):
     output_path = testopt.output_path + 'denoise_tile/' + str(sigma) + '/'  # 设置输出路径
     subprocess.check_output(['mkdir', '-p', output_path])  # 创建输出目录
     
@@ -194,8 +459,15 @@ def test_Denoise_tile(net, dataset, sigma=15, tile_size=128, tile_overlap=32):
         for ([clean_name], degrad_patch, clean_patch) in tqdm(testloader):  # 遍历测试数据
             degrad_patch, clean_patch = degrad_patch.cuda(), clean_patch.cuda()  # 将数据移到GPU
 
-            # 使用分块方法处理（高斯权重混合，不需要填充，因为每个块都是 8 的倍数）
-            restored = tile_eval_gaussian(net, degrad_patch, tile=tile_size, tile_overlap=tile_overlap)
+            # 根据拼接方法选择不同的处理函数
+            if stitch_method == 'simple':
+                restored = tile_eval(net, degrad_patch, tile=tile_size, tile_overlap=tile_overlap)
+            elif stitch_method == 'gaussian':
+                restored = tile_eval_gaussian(net, degrad_patch, tile=tile_size, tile_overlap=tile_overlap)
+            elif stitch_method == 'grid_center':
+                restored = tile_eval_grid_center(net, degrad_patch, tile=tile_size)
+            else:
+                raise ValueError(f"Unknown stitch_method: {stitch_method}")
 
             # 计算PSNR和SSIM
             temp_psnr, temp_ssim, N = compute_psnr_ssim(restored, clean_patch)  # 计算PSNR和SSIM
@@ -204,11 +476,11 @@ def test_Denoise_tile(net, dataset, sigma=15, tile_size=128, tile_overlap=32):
             ssim.update(temp_ssim, N)  # 更新SSIM
             save_image_tensor(restored, output_path + clean_name[0] + '.png')  # 保存恢复的图像
 
-        print("Denoise sigma=%d (with tiling): psnr: %.2f, ssim: %.4f" % (sigma, psnr.avg, ssim.avg))  # 打印结果
+        print("Denoise sigma=%d (with tiling, method=%s): psnr: %.2f, ssim: %.4f" % (sigma, stitch_method, psnr.avg, ssim.avg))  # 打印结果
 
 
 # 去雨和去雾测试函数（使用分块方法）
-def test_Derain_Dehaze_tile(net, dataset, task="derain", tile_size=128, tile_overlap=32):
+def test_Derain_Dehaze_tile(net, dataset, task="derain", tile_size=128, tile_overlap=32, stitch_method='gaussian'):
     output_path = testopt.output_path + task + '_tile/'  # 设置输出路径
     subprocess.check_output(['mkdir', '-p', output_path])  # 创建输出目录
 
@@ -222,8 +494,15 @@ def test_Derain_Dehaze_tile(net, dataset, task="derain", tile_size=128, tile_ove
         for ([degraded_name], degrad_patch, clean_patch) in tqdm(testloader):  # 遍历测试数据
             degrad_patch, clean_patch = degrad_patch.cuda(), clean_patch.cuda()  # 将数据移到GPU
 
-            # 使用分块方法处理（高斯权重混合，不需要填充，因为每个块都是 8 的倍数）
-            restored = tile_eval_gaussian(net, degrad_patch, tile=tile_size, tile_overlap=tile_overlap)
+            # 根据拼接方法选择不同的处理函数
+            if stitch_method == 'simple':
+                restored = tile_eval(net, degrad_patch, tile=tile_size, tile_overlap=tile_overlap)
+            elif stitch_method == 'gaussian':
+                restored = tile_eval_gaussian(net, degrad_patch, tile=tile_size, tile_overlap=tile_overlap)
+            elif stitch_method == 'grid_center':
+                restored = tile_eval_grid_center(net, degrad_patch, tile=tile_size)
+            else:
+                raise ValueError(f"Unknown stitch_method: {stitch_method}")
 
             # 计算PSNR和SSIM
             temp_psnr, temp_ssim, N = compute_psnr_ssim(restored, clean_patch)  # 计算PSNR和SSIM
@@ -231,7 +510,7 @@ def test_Derain_Dehaze_tile(net, dataset, task="derain", tile_size=128, tile_ove
             ssim.update(temp_ssim, N)  # 更新SSIM
 
             save_image_tensor(restored, output_path + degraded_name[0] + '.png')  # 保存恢复的图像
-        print("%s (with tiling): PSNR: %.2f, SSIM: %.4f" % (task, psnr.avg, ssim.avg))  # 打印结果
+        print("%s (with tiling, method=%s): PSNR: %.2f, SSIM: %.4f" % (task, stitch_method, psnr.avg, ssim.avg))  # 打印结果
 
 
 # 主程序入口
@@ -254,6 +533,9 @@ if __name__ == '__main__':
                         help='Tile size for tiling (default: 128)')
     parser.add_argument('--tile_overlap', type=int, default=32, 
                         help='Overlapping of different tiles (default: 32)')
+    parser.add_argument('--stitch_method', type=str, default='gaussian',
+                        choices=['simple', 'gaussian', 'grid_center'],
+                        help='Stitching method: simple (uniform average), gaussian (Gaussian weighting), grid_center (grid-based center crop) (default: gaussian)')
     
     testopt = parser.parse_args()  # 解析参数
     
@@ -280,8 +562,8 @@ if __name__ == '__main__':
         denoise_tests.append(denoise_testset)  # 添加到列表
 
     print("CKPT name : {}".format(ckpt_path))  # 打印检查点名称
-    print("Using tiling method with Gaussian weighting: tile_size={}, tile_overlap={}".format(
-        testopt.tile_size, testopt.tile_overlap))
+    print("Using tiling method: stitch_method={}, tile_size={}, tile_overlap={}".format(
+        testopt.stitch_method, testopt.tile_size, testopt.tile_overlap))
 
     net  = PromptIRModel().load_from_checkpoint(ckpt_path).cuda()  # 加载模型并移到GPU
     net.eval()  # 设置为评估模式
@@ -294,17 +576,20 @@ if __name__ == '__main__':
             print('Start {} testing with tiling (Sigma=15)...'.format(name))  # 开始测试sigma=15
             test_Denoise_tile(net, testset, sigma=15, 
                             tile_size=testopt.tile_size, 
-                            tile_overlap=testopt.tile_overlap)
+                            tile_overlap=testopt.tile_overlap,
+                            stitch_method=testopt.stitch_method)
 
             print('Start {} testing with tiling (Sigma=25)...'.format(name))  # 开始测试sigma=25
             test_Denoise_tile(net, testset, sigma=25, 
                             tile_size=testopt.tile_size, 
-                            tile_overlap=testopt.tile_overlap)
+                            tile_overlap=testopt.tile_overlap,
+                            stitch_method=testopt.stitch_method)
 
             print('Start {} testing with tiling (Sigma=50)...'.format(name))  # 开始测试sigma=50
             test_Denoise_tile(net, testset, sigma=50, 
                             tile_size=testopt.tile_size, 
-                            tile_overlap=testopt.tile_overlap)
+                            tile_overlap=testopt.tile_overlap,
+                            stitch_method=testopt.stitch_method)
     elif testopt.mode == 1:  # 去雨模式
         print('Start testing rain streak removal with tiling...')  # 开始测试雨条纹去除
         derain_base_path = testopt.derain_path  # 去雨基础路径
@@ -314,7 +599,8 @@ if __name__ == '__main__':
             derain_set = DerainDehazeDataset(testopt,addnoise=False,sigma=15)  # 创建去雨数据集
             test_Derain_Dehaze_tile(net, derain_set, task="derain",
                                   tile_size=testopt.tile_size,
-                                  tile_overlap=testopt.tile_overlap)  # 执行去雨测试
+                                  tile_overlap=testopt.tile_overlap,
+                                  stitch_method=testopt.stitch_method)  # 执行去雨测试
     elif testopt.mode == 2:  # 去雾模式（SOTS）
         print('Start testing SOTS with tiling...')  # 开始测试SOTS
         derain_base_path = testopt.derain_path  # 去雨基础路径（复用）
@@ -323,24 +609,28 @@ if __name__ == '__main__':
         derain_set = DerainDehazeDataset(testopt,addnoise=False,sigma=15)  # 创建数据集
         test_Derain_Dehaze_tile(net, derain_set, task="SOTS_outdoor",
                               tile_size=testopt.tile_size,
-                              tile_overlap=testopt.tile_overlap)  # 执行SOTS户外测试
+                              tile_overlap=testopt.tile_overlap,
+                              stitch_method=testopt.stitch_method)  # 执行SOTS户外测试
     elif testopt.mode == 3:  # 全任务模式
         # 去噪测试
         for testset,name in zip(denoise_tests,denoise_splits) :
             print('Start {} testing with tiling (Sigma=15)...'.format(name))
             test_Denoise_tile(net, testset, sigma=15,
                             tile_size=testopt.tile_size,
-                            tile_overlap=testopt.tile_overlap)
+                            tile_overlap=testopt.tile_overlap,
+                            stitch_method=testopt.stitch_method)
 
             print('Start {} testing with tiling (Sigma=25)...'.format(name))
             test_Denoise_tile(net, testset, sigma=25,
                             tile_size=testopt.tile_size,
-                            tile_overlap=testopt.tile_overlap)
+                            tile_overlap=testopt.tile_overlap,
+                            stitch_method=testopt.stitch_method)
 
             print('Start {} testing with tiling (Sigma=50)...'.format(name))
             test_Denoise_tile(net, testset, sigma=50,
                             tile_size=testopt.tile_size,
-                            tile_overlap=testopt.tile_overlap)
+                            tile_overlap=testopt.tile_overlap,
+                            stitch_method=testopt.stitch_method)
 
         # 去雨测试
         derain_base_path = testopt.derain_path  # 去雨基础路径
@@ -351,10 +641,12 @@ if __name__ == '__main__':
             derain_set = DerainDehazeDataset(testopt,addnoise=False,sigma=15)  # 创建去雨数据集
             test_Derain_Dehaze_tile(net, derain_set, task="derain",
                                   tile_size=testopt.tile_size,
-                                  tile_overlap=testopt.tile_overlap)  # 执行去雨测试
+                                  tile_overlap=testopt.tile_overlap,
+                                  stitch_method=testopt.stitch_method)  # 执行去雨测试
 
         print('Start testing SOTS with tiling...')  # 开始测试SOTS
         test_Derain_Dehaze_tile(net, derain_set, task="dehaze",
                               tile_size=testopt.tile_size,
-                              tile_overlap=testopt.tile_overlap)  # 执行去雾测试
+                              tile_overlap=testopt.tile_overlap,
+                              stitch_method=testopt.stitch_method)  # 执行去雾测试
 
