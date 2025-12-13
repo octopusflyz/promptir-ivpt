@@ -39,9 +39,23 @@ class PromptIRModel(pl.LightningModule):
         # training_step定义训练循环
         # 它独立于forward
         ([clean_name, de_id], degrad_patch, clean_patch) = batch  # 解包批次数据
-        restored = self.net(degrad_patch)  # 通过网络恢复图像
+        
+        # ========== 关键修改：将de_id转换为tensor并传递到网络 ==========
+        # 将de_id转换为tensor，用于选择对应的prototypes组
+        if isinstance(de_id, list):
+            task_id = torch.tensor(de_id, device=degrad_patch.device, dtype=torch.long)  # (B,)
+        elif isinstance(de_id, torch.Tensor):
+            task_id = de_id.to(degrad_patch.device).long()
+        else:
+            # 如果格式不对，尝试转换
+            task_id = torch.tensor([de_id] if not isinstance(de_id, list) else de_id, 
+                                  device=degrad_patch.device, dtype=torch.long)
+        
+        # 传递task_id到网络（训练时）
+        restored = self.net(degrad_patch, task_id=task_id)  # 通过网络恢复图像
+        # ============================================================
 
-        loss = self.loss_fn(restored,clean_patch)  # 计算损失
+        loss = self.loss_fn(restored, clean_patch)  # 计算损失
         # Logging to TensorBoard (if installed) by default
         # 默认记录到TensorBoard（如果已安装）
         self.log("train_loss", loss)

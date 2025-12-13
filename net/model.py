@@ -229,27 +229,69 @@ class PromptGenBlock(nn.Module):
         # 传入 prompt_size 作为 spatial_hw，确保 prototypes 参数在初始化时就被创建
         # 这避免了动态创建参数导致的参数顺序不一致问题
         # PrototypeBasedPrompt 内部直接使用固定常量 SIMILARITY_WEIGHT，确保模型结构固定
+        # 总共15个prototypes：derain(0-4), dehaze(5-9), denoise(10-14)
         self.prototype_prompt = PrototypeBasedPrompt(
-            num_prototypes=5, #改成15 
+            num_prototypes=15, 
             spatial_hw=(prompt_size, prompt_size)  # 使用 prompt_size 确保参数总是初始化
         )
         
 
-    def forward(self,x):
-        B,C,H,W = x.shape
-        # 生成权重
+    def forward(self, x, task_id=None):
+        """
+        参数:
+            x: 输入特征 (B, C, H, W)
+            task_id: 可选，训练时提供任务ID来选择prototypes
+                    None表示测试时，使用所有prototypes
+                    task_id: (B,) 形状的tensor，任务ID映射：
+                            3 -> derain (使用prototypes 0-4)
+                            4 -> dehaze (使用prototypes 5-9)
+                            0,1,2 -> denoise (使用prototypes 10-14)
+        """
+        B, C, H, W = x.shape
         emb = x.mean(dim=(-2,-1))  # 原始 embedding (B, C)
-        # 使用 prototype-based prompt 增强 embedding
-        emb = self.prototype_prompt.apply_to_embedding(x, emb)
-        prompt_weights = F.softmax(self.linear_layer(emb),dim=1)
+        
+        # ========== 关键：根据task_id选择prototypes ==========
+        if task_id is not None:
+            # 训练时：为每个样本选择对应的prototypes
+            # 处理batch中可能有不同任务的情况
+            enhanced_embs = []
+            for b in range(B):
+                tid = task_id[b].item()
+                if tid == 3:  # derain (去雨)
+                    indices = list(range(0, 5))  # 前5个: 0-4
+                elif tid == 4:  # dehaze (去雾)
+                    indices = list(range(5, 10))  # 中间5个: 5-9
+                elif tid in [0, 1, 2]:  # denoise (去噪: 15, 25, 50)
+                    indices = list(range(10, 15))  # 后5个: 10-14
+                else:
+                    # 默认使用所有prototypes（不应该发生，但为了安全）
+                    indices = None
+                
+                # 单独处理每个样本
+                emb_b = emb[b:b+1]  # (1, C)
+                x_b = x[b:b+1]  # (1, C, H, W)
+                enhanced_emb_b = self.prototype_prompt.apply_to_embedding(
+                    x_b, emb_b, 
+                    prototype_indices=indices,
+                    return_similarity=False
+                )
+                enhanced_embs.append(enhanced_emb_b)
+            
+            emb = torch.cat(enhanced_embs, dim=0)  # (B, C)
+        else:
+            # 测试时：使用所有prototypes
+            emb = self.prototype_prompt.apply_to_embedding(x, emb, prototype_indices=None, return_similarity=False)
+        # ====================================================
+        
+        prompt_weights = F.softmax(self.linear_layer(emb), dim=1)
 
         # 先加权求和，再上采样
         # 各个componets加权求和生成最终的prompt（小尺度）
         # 使用内部固定的 self.prompt_param
         prompt = prompt_weights.unsqueeze(-1).unsqueeze(-1).unsqueeze(-1) * self.prompt_param.unsqueeze(0).repeat(B,1,1,1,1,1).squeeze(1)
-        prompt = torch.sum(prompt,dim=1)
+        prompt = torch.sum(prompt, dim=1)
         # 上采样到目标尺寸
-        prompt = F.interpolate(prompt,(H,W),mode="bilinear")
+        prompt = F.interpolate(prompt, (H, W), mode="bilinear")
         # conv细化
         prompt = self.conv3x3(prompt)
 
@@ -341,7 +383,14 @@ class PromptIR(nn.Module):
                     
         self.output = nn.Conv2d(int(dim*2**1), out_channels, kernel_size=3, stride=1, padding=1, bias=bias)
 
-    def forward(self, inp_img,noise_emb = None):
+    def forward(self, inp_img, task_id=None, noise_emb=None):
+        """
+        参数:
+            inp_img: 输入图像
+            task_id: 可选，训练时提供任务ID来选择prototypes (B,) 形状的tensor
+                    None表示测试时，使用所有prototypes
+            noise_emb: 可选，噪声嵌入（保留原有接口兼容性）
+        """
 
         inp_enc_level1 = self.patch_embed(inp_img)
 
@@ -359,7 +408,8 @@ class PromptIR(nn.Module):
         latent = self.latent(inp_enc_level4)
         if self.decoder:
             # 输入当前层特征，PGM模块加权求和算得prompt
-            dec3_param = self.prompt3(latent)
+            # 传递task_id到prompt生成模块
+            dec3_param = self.prompt3(latent, task_id=task_id)
             # 拼接F和P
             latent = torch.cat([latent, dec3_param], 1)
             # 过一个Transformer block
@@ -374,7 +424,8 @@ class PromptIR(nn.Module):
 
         out_dec_level3 = self.decoder_level3(inp_dec_level3) 
         if self.decoder:
-            dec2_param = self.prompt2(out_dec_level3)
+            # 传递task_id到prompt生成模块
+            dec2_param = self.prompt2(out_dec_level3, task_id=task_id)
             out_dec_level3 = torch.cat([out_dec_level3, dec2_param], 1)
             out_dec_level3 = self.noise_level2(out_dec_level3)
             out_dec_level3 = self.reduce_noise_level2(out_dec_level3)
@@ -385,8 +436,8 @@ class PromptIR(nn.Module):
 
         out_dec_level2 = self.decoder_level2(inp_dec_level2)
         if self.decoder:
-           
-            dec1_param = self.prompt1(out_dec_level2)
+            # 传递task_id到prompt生成模块
+            dec1_param = self.prompt1(out_dec_level2, task_id=task_id)
             out_dec_level2 = torch.cat([out_dec_level2, dec1_param], 1)
             out_dec_level2 = self.noise_level1(out_dec_level2)
             out_dec_level2 = self.reduce_noise_level1(out_dec_level2)

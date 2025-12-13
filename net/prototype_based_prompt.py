@@ -85,10 +85,10 @@ class PrototypeBasedPrompt(nn.Module):
     - 对 prototypes 维度取均值，得到 (B, C) 的向量
     """
     
-    def __init__(self, num_prototypes=5, spatial_hw=None):
+    def __init__(self, num_prototypes=15, spatial_hw=None):
         """
         参数:
-            num_prototypes: int, prototypes 的数量
+            num_prototypes: int, prototypes 的数量（默认15：derain 0-4, dehaze 5-9, denoise 10-14）
             spatial_hw: Tuple[int, int]，原型的空间尺寸 (H, W)，可选；若为 None 则使用默认尺寸
         """
         super(PrototypeBasedPrompt, self).__init__()
@@ -110,15 +110,19 @@ class PrototypeBasedPrompt(nn.Module):
         # 总是在 __init__ 时初始化，确保参数顺序一致
         self.prototypes = nn.Parameter(torch.randn(1, num_prototypes, h, w))
     
-    def forward(self, feature_map):
+    def forward(self, feature_map, prototype_indices=None, return_similarity=False):
         """
         前向传播
         
         参数:
             feature_map: torch.Tensor, 形状为 (B, C, H, W)，输入的 feature map
+            prototype_indices: 可选，list或tensor，指定使用哪些prototypes的索引
+                              None表示使用所有prototypes（测试时）
+            return_similarity: bool, 是否返回相似度权重（用于可视化）
         
         返回:
             channel_weights: torch.Tensor, 形状为 (B, C)，channel 维度的权重向量
+            similarity_weights: torch.Tensor, 形状为 (B, num_prototypes_used, C)，相似度权重（仅当return_similarity=True时返回）
         """
         B, C, H, W = feature_map.shape
         spatial_size = H * W
@@ -138,39 +142,66 @@ class PrototypeBasedPrompt(nn.Module):
                 align_corners=False
             )
         
+        # ========== 关键：根据prototype_indices选择prototypes ==========
+        if prototype_indices is not None:
+            # 只使用指定的prototypes
+            # 如果传入的是 Python list
+            if isinstance(prototype_indices, list):
+                prototype_indices = torch.tensor(prototype_indices, device=prototypes_current.device, dtype=torch.long)
+            # 如果传入的是 torch.Tensor
+            elif isinstance(prototype_indices, torch.Tensor):
+                prototype_indices = prototype_indices.long()
+            prototypes_selected = prototypes_current[:, prototype_indices, :, :]  # (1, len(indices), H, W)
+            num_prototypes_used = len(prototype_indices)
+        else:
+            # 使用所有prototypes（测试时）
+            prototypes_selected = prototypes_current
+            num_prototypes_used = self.num_prototypes
+        # ================================================================
+        
         # 将 feature map reshape 为 (B, C, H*W)
         feature_map_flat = feature_map.view(B, C, spatial_size)  # (B, C, H*W)
         
         # 将 prototypes 广播到 batch 维度并展平
-        prototypes_batch = prototypes_current.expand(B, -1, -1, -1)  # (B, num_prototypes, H, W)
-        prototypes_flat = prototypes_batch.reshape(B, self.num_prototypes, spatial_size)  # (B, num_prototypes, H*W)
+        prototypes_batch = prototypes_selected.expand(B, -1, -1, -1)  # (B, num_prototypes_used, H, W)
+        prototypes_flat = prototypes_batch.reshape(B, num_prototypes_used, spatial_size)  # (B, num_prototypes_used, H*W)
         
-        # 使用相似度计算函数计算权重: (B, num_prototypes, C)
+        # 使用相似度计算函数计算权重: (B, num_prototypes_used, C)
         similarity_weights = compute_similarity_batch(feature_map_flat, prototypes_flat)
         
         # 对 prototypes 维度取均值，得到 B x C 的向量
         # 注意：这里不对每个 prototype 进行归一化，因为确实可能某个 prototype 比另一些更相似
         channel_weights = similarity_weights.mean(dim=1)  # (B, C)
         
+        if return_similarity:
+            return channel_weights, similarity_weights
         return channel_weights
     
-    def apply_to_embedding(self, feature_map, embedding):
+    def apply_to_embedding(self, feature_map, embedding, prototype_indices=None, return_similarity=False):
         """
         将生成的权重向量应用到 embedding 上
         
         参数:
             feature_map: torch.Tensor, 形状为 (B, C, H, W)，输入的 feature map
             embedding: torch.Tensor, 形状为 (B, C)，原始的 embedding 向量
+            prototype_indices: 可选，指定使用哪些prototypes的索引
+            return_similarity: bool, 是否返回相似度权重（用于可视化）
         
         返回:
             enhanced_embedding: torch.Tensor, 形状为 (B, C)，增强后的 embedding
+            similarity_weights: torch.Tensor, 形状为 (B, num_prototypes_used, C)，相似度权重（仅当return_similarity=True时返回）
         """
         # 生成 channel 权重向量
-        channel_weights = self.forward(feature_map)
+        if return_similarity:
+            channel_weights, similarity_weights = self.forward(feature_map, prototype_indices=prototype_indices, return_similarity=True)
+        else:
+            channel_weights = self.forward(feature_map, prototype_indices=prototype_indices, return_similarity=False)
         
         # 以指定权重与原始 embedding 相加
         enhanced_embedding = embedding + self.similarity_weight * channel_weights
         
+        if return_similarity:
+            return enhanced_embedding, similarity_weights
         return enhanced_embedding
     
     def _load_from_state_dict(self, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs):
