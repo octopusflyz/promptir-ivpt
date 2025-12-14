@@ -61,6 +61,15 @@ similarity_stats = {
     'prompt3': {'derain': None, 'dehaze': None, 'denoise_15': None, 'denoise_25': None, 'denoise_50': None}
 }
 
+# 图片计数字典：{task_name: image_count}，用于归一化累积值
+image_counts = {
+    'derain': 0,
+    'dehaze': 0,
+    'denoise_15': 0,
+    'denoise_25': 0,
+    'denoise_50': 0
+}
+
 # 去噪测试函数
 def test_Denoise(net, dataset, sigma=15, task_name=None):
     output_path = testopt.output_path + 'denoise/' + str(sigma) + '/'  # 设置输出路径
@@ -104,6 +113,7 @@ def test_Denoise(net, dataset, sigma=15, task_name=None):
         hooks.append((prompt_module, original_apply, layer_name))
 
     with torch.no_grad():  # 禁用梯度计算
+        image_count = 0  # 记录处理的图片数量
         for ([clean_name], degrad_patch, clean_patch) in tqdm(testloader):  # 遍历测试数据
             degrad_patch, clean_patch = degrad_patch.cuda(), clean_patch.cuda()  # 将数据移到GPU
 
@@ -113,8 +123,11 @@ def test_Denoise(net, dataset, sigma=15, task_name=None):
             psnr.update(temp_psnr, N)  # 更新PSNR
             ssim.update(temp_ssim, N)  # 更新SSIM
             save_image_tensor(restored, output_path + clean_name[0] + '.png')  # 保存恢复的图像
+            image_count += 1  # 增加图片计数
 
-        print("Denoise sigma=%d: psnr: %.2f, ssim: %.4f" % (sigma, psnr.avg, ssim.avg))  # 打印结果
+        # 更新图片计数
+        image_counts[task_name] = image_count
+        print("Denoise sigma=%d: psnr: %.2f, ssim: %.4f, images: %d" % (sigma, psnr.avg, ssim.avg, image_count))  # 打印结果
     
     # 恢复原始方法
     for prompt_module, original_apply, _ in hooks:
@@ -164,6 +177,7 @@ def test_Derain_Dehaze(net, dataset, task="derain", task_name=None):
         hooks.append((prompt_module, original_apply, layer_name))
 
     with torch.no_grad():  # 禁用梯度计算
+        image_count = 0  # 记录处理的图片数量
         for ([degraded_name], degrad_patch, clean_patch) in tqdm(testloader):  # 遍历测试数据
             degrad_patch, clean_patch = degrad_patch.cuda(), clean_patch.cuda()  # 将数据移到GPU
 
@@ -173,7 +187,11 @@ def test_Derain_Dehaze(net, dataset, task="derain", task_name=None):
             ssim.update(temp_ssim, N)  # 更新SSIM
 
             save_image_tensor(restored, output_path + degraded_name[0] + '.png')  # 保存恢复的图像
-        print("PSNR: %.2f, SSIM: %.4f" % (psnr.avg, ssim.avg))  # 打印结果
+            image_count += 1  # 增加图片计数
+        
+        # 更新图片计数
+        image_counts[task_name] = image_count
+        print("PSNR: %.2f, SSIM: %.4f, images: %d" % (psnr.avg, ssim.avg, image_count))  # 打印结果
     
     # 恢复原始方法
     for prompt_module, original_apply, _ in hooks:
@@ -286,9 +304,20 @@ if __name__ == '__main__':
         for layer_name in ['prompt1', 'prompt2', 'prompt3']:
             layer_dict = similarity_stats[layer_name]
             
+            # ========== 对累积值进行归一化（除以图片数量，得到平均激活强度） ==========
+            normalized_dict = {}
+            for task_name, sim_weights in layer_dict.items():
+                if sim_weights is not None and image_counts[task_name] > 0:
+                    # 除以图片数量，得到平均激活强度
+                    normalized_dict[task_name] = sim_weights / image_counts[task_name]
+                    print(f"  {task_name}: {image_counts[task_name]} images, normalized")
+                else:
+                    normalized_dict[task_name] = None
+            # ============================================================================
+            
             # ========== 计算该层的全局min和max（用于全局归一化） ==========
             all_values = []
-            for task_name, sim_weights in layer_dict.items():
+            for task_name, sim_weights in normalized_dict.items():
                 if sim_weights is not None:
                     all_values.append(torch.abs(sim_weights).numpy())
             
@@ -300,7 +329,7 @@ if __name__ == '__main__':
             # ============================================================
             
             # 为每个任务生成单独的热力图（使用全局归一化）
-            for task_name, sim_weights in layer_dict.items():
+            for task_name, sim_weights in normalized_dict.items():
                 if sim_weights is not None:
                     visualize_prototype_channels_cumulative(
                         sim_weights.numpy(),
@@ -311,9 +340,9 @@ if __name__ == '__main__':
                     )
             
             # 生成5个任务的对比图（使用全局归一化，函数内部会计算）
-            if any(v is not None for v in layer_dict.values()):
+            if any(v is not None for v in normalized_dict.values()):
                 visualize_all_tasks_cumulative(
-                    {k: v.numpy() if v is not None else None for k, v in layer_dict.items()},
+                    {k: v.numpy() if v is not None else None for k, v in normalized_dict.items()},
                     save_path=os.path.join(vis_output_dir, f'cumulative_all_tasks_{layer_name}.png')
                 )
         

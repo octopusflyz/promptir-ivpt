@@ -19,5 +19,5 @@
  --denoise_path "/mnt/netdisk2/zhangyf/datasets/Denoise/test/BSD68/" \
  --derain_path "/mnt/netdisk2/zhangyf/datasets/" \
  --dehaze_path "/mnt/netdisk2/zhangyf/datasets/SOTS/outdoor/" \
- --ckpt_name "15p_all3_1v1_dot.ckpt" \
- --output_path "output/all3/15p_L_1v1_dot/" 
+ --ckpt_name "all3_1v1_dot.ckpt" \
+ --output_path "output/all3/L_1v1_dot/" 

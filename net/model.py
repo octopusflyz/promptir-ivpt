@@ -231,7 +231,7 @@ class PromptGenBlock(nn.Module):
         # PrototypeBasedPrompt 内部直接使用固定常量 SIMILARITY_WEIGHT，确保模型结构固定
         # 总共15个prototypes：derain(0-4), dehaze(5-9), denoise(10-14)
         self.prototype_prompt = PrototypeBasedPrompt(
-            num_prototypes=15, 
+            num_prototypes=5, 
             spatial_hw=(prompt_size, prompt_size)  # 使用 prompt_size 确保参数总是初始化
         )
         
