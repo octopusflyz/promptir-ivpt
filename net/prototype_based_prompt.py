@@ -105,6 +105,7 @@ class PrototypeBasedPrompt(nn.Module):
             # 如果未指定，使用默认尺寸 64x64（对应 prompt1 的 prompt_size）
             # 这确保了参数总是存在，避免动态创建导致参数顺序不一致
             h, w = 64, 64
+            print("use default spatial_hw: 64x64")
         
         self.spatial_hw = (h, w)
         # 总是在 __init__ 时初始化，确保参数顺序一致
@@ -130,7 +131,9 @@ class PrototypeBasedPrompt(nn.Module):
         if proto_H == H and proto_W == W:
             prototypes_current = self.prototypes
         else:
-            # 临时插值到当前特征图尺寸，不修改训练得到的参数
+            # prototypes_current = self.prototypes
+            # # 临时插值到当前特征图尺寸，不修改训练得到的参数
+            print("interpolate prototypes to current feature map size")
             prototypes_current = F.interpolate(
                 self.prototypes,
                 size=(H, W),

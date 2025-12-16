@@ -33,15 +33,15 @@
 #  --tile_overlap 32
 
 # 实际运行命令（根据你的需求取消注释并修改）
-CUDA_VISIBLE_DEVICES=2 python test_tile.py \
+CUDA_VISIBLE_DEVICES=0 python test_tile.py \
  --mode 3 \
  --denoise_path "/mnt/netdisk2/zhangyf/datasets/Denoise/test/BSD68/" \
  --derain_path "/mnt/netdisk2/zhangyf/datasets/" \
  --dehaze_path "/mnt/netdisk2/zhangyf/datasets/SOTS/outdoor/" \
  --ckpt_name "all3_1v1_dot.ckpt" \
- --output_path "output/tile/all3/1v1_dot/" \
+ --output_path "output/all3_rec_t10/tile/L_1v1_dot/" \
  --tile_size 128 \
- --tile_overlap  64 \
+ --tile_overlap  112 \
  --stitch_method gaussian
  
  
