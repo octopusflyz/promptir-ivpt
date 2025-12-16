@@ -15,9 +15,9 @@
 #  --output_path "output/all/origin/85"
 
  CUDA_VISIBLE_DEVICES=0 python test.py \
- --mode 3 \
+ --mode 1 \
  --denoise_path "/mnt/netdisk2/zhangyf/datasets/Denoise/test/BSD68/" \
  --derain_path "/mnt/netdisk2/zhangyf/datasets/" \
  --dehaze_path "/mnt/netdisk2/zhangyf/datasets/SOTS/outdoor/" \
- --ckpt_name "all3_1v1_dot.ckpt" \
- --output_path "output/all3/L_1v1_dot/" 
+ --ckpt_name "rainH_1v1_dot.ckpt" \
+ --output_path "output/derain_H/notile/" 

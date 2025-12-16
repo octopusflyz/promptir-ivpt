@@ -198,6 +198,68 @@ def test_Derain_Dehaze(net, dataset, task="derain", task_name=None):
         prompt_module.apply_to_embedding = original_apply
 
 
+# 生成可视化的通用函数
+def generate_visualizations(output_path):
+    """
+    生成prototype-channel激活的可视化图
+    
+    参数:
+        output_path: str, 输出路径
+    """
+    print("\nGenerating visualizations...")
+    vis_output_dir = output_path + 'visualization/'
+    subprocess.check_output(['mkdir', '-p', vis_output_dir])
+    
+    for layer_name in ['prompt1', 'prompt2', 'prompt3']:
+        layer_dict = similarity_stats[layer_name]
+        
+        # ========== 对累积值进行归一化（除以图片数量，得到平均激活强度） ==========
+        normalized_dict = {}
+        for task_name, sim_weights in layer_dict.items():
+            if sim_weights is not None and image_counts[task_name] > 0:
+                # 除以图片数量，得到平均激活强度
+                normalized_dict[task_name] = sim_weights / image_counts[task_name]
+                print(f"  {layer_name} - {task_name}: {image_counts[task_name]} images, normalized")
+            else:
+                normalized_dict[task_name] = None
+        # ============================================================================
+        
+        # ========== 计算该层的全局min和max（用于全局归一化） ==========
+        all_values = []
+        for task_name, sim_weights in normalized_dict.items():
+            if sim_weights is not None:
+                all_values.append(torch.abs(sim_weights).numpy())
+        
+        if len(all_values) > 0:
+            global_min = min(v.min() for v in all_values)
+            global_max = max(v.max() for v in all_values)
+        else:
+            global_min, global_max = None, None
+        # ============================================================
+        
+        # 为每个任务生成单独的热力图（使用全局归一化）
+        for task_name, sim_weights in normalized_dict.items():
+            if sim_weights is not None:
+                visualize_prototype_channels_cumulative(
+                    sim_weights.numpy(),
+                    task_name=task_name,
+                    save_path=os.path.join(vis_output_dir, f'cumulative_{task_name}_{layer_name}.png'),
+                    vmin=global_min,  # 使用全局最小值
+                    vmax=global_max   # 使用全局最大值
+                )
+        
+        # 生成所有已测试任务的对比图（使用全局归一化，函数内部会计算）
+        # 传递完整的任务字典（包含所有5个任务，没有数据的设为None）
+        all_tasks_dict = {k: v.numpy() if v is not None else None for k, v in normalized_dict.items()}
+        if any(v is not None for v in all_tasks_dict.values()):
+            visualize_all_tasks_cumulative(
+                all_tasks_dict,
+                save_path=os.path.join(vis_output_dir, f'cumulative_all_tasks_{layer_name}.png')
+            )
+    
+    print(f"Visualizations saved to: {vis_output_dir}")
+
+
 # 主程序入口
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()  # 创建参数解析器
@@ -228,7 +290,7 @@ if __name__ == '__main__':
 
     # 数据集分割
     denoise_splits = ["bsd68/"]  # 去噪数据集分割
-    derain_splits = ["Rain100L/"]  # 去雨数据集分割
+    derain_splits = ["RainTestH/"]  # 去雨数据集分割
 
     denoise_tests = []  # 去噪测试数据集列表
     derain_tests = []  # 去雨测试数据集列表
@@ -257,6 +319,9 @@ if __name__ == '__main__':
 
             print('Start {} testing Sigma=50...'.format(name))  # 开始测试sigma=50
             test_Denoise(net, testset, sigma=50, task_name='denoise_50')
+        
+        # 生成可视化
+        generate_visualizations(testopt.output_path)
     elif testopt.mode == 1:  # 去雨模式
         print('Start testing rain streak removal...')  # 开始测试雨条纹去除
         derain_base_path = testopt.derain_path  # 去雨基础路径
@@ -265,6 +330,9 @@ if __name__ == '__main__':
             testopt.derain_path = os.path.join(derain_base_path,name)  # 拼接路径
             derain_set = DerainDehazeDataset(testopt,addnoise=False,sigma=15)  # 创建去雨数据集
             test_Derain_Dehaze(net, derain_set, task="derain", task_name="derain")  # 执行去雨测试
+        
+        # 生成可视化
+        generate_visualizations(testopt.output_path)
     elif testopt.mode == 2:  # 去雾模式（SOTS）
         print('Start testing SOTS...')  # 开始测试SOTS
         derain_base_path = testopt.derain_path  # 去雨基础路径（复用）
@@ -272,6 +340,9 @@ if __name__ == '__main__':
         testopt.derain_path = os.path.join(derain_base_path,name)  # 拼接路径
         derain_set = DerainDehazeDataset(testopt,addnoise=False,sigma=15)  # 创建数据集
         test_Derain_Dehaze(net, derain_set, task="dehaze", task_name="dehaze")  # 执行去雾测试
+        
+        # 生成可视化
+        generate_visualizations(testopt.output_path)
     elif testopt.mode == 3:  # 全任务模式
         # 去噪测试
         for testset,name in zip(denoise_tests,denoise_splits) :
@@ -297,53 +368,4 @@ if __name__ == '__main__':
         test_Derain_Dehaze(net, derain_set, task="dehaze", task_name="dehaze")  # 执行去雾测试
         
         # 生成可视化
-        print("\nGenerating visualizations...")
-        vis_output_dir = testopt.output_path + 'visualization/'
-        subprocess.check_output(['mkdir', '-p', vis_output_dir])
-        
-        for layer_name in ['prompt1', 'prompt2', 'prompt3']:
-            layer_dict = similarity_stats[layer_name]
-            
-            # ========== 对累积值进行归一化（除以图片数量，得到平均激活强度） ==========
-            normalized_dict = {}
-            for task_name, sim_weights in layer_dict.items():
-                if sim_weights is not None and image_counts[task_name] > 0:
-                    # 除以图片数量，得到平均激活强度
-                    normalized_dict[task_name] = sim_weights / image_counts[task_name]
-                    print(f"  {task_name}: {image_counts[task_name]} images, normalized")
-                else:
-                    normalized_dict[task_name] = None
-            # ============================================================================
-            
-            # ========== 计算该层的全局min和max（用于全局归一化） ==========
-            all_values = []
-            for task_name, sim_weights in normalized_dict.items():
-                if sim_weights is not None:
-                    all_values.append(torch.abs(sim_weights).numpy())
-            
-            if len(all_values) > 0:
-                global_min = min(v.min() for v in all_values)
-                global_max = max(v.max() for v in all_values)
-            else:
-                global_min, global_max = None, None
-            # ============================================================
-            
-            # 为每个任务生成单独的热力图（使用全局归一化）
-            for task_name, sim_weights in normalized_dict.items():
-                if sim_weights is not None:
-                    visualize_prototype_channels_cumulative(
-                        sim_weights.numpy(),
-                        task_name=task_name,
-                        save_path=os.path.join(vis_output_dir, f'cumulative_{task_name}_{layer_name}.png'),
-                        vmin=global_min,  # 使用全局最小值
-                        vmax=global_max   # 使用全局最大值
-                    )
-            
-            # 生成5个任务的对比图（使用全局归一化，函数内部会计算）
-            if any(v is not None for v in normalized_dict.values()):
-                visualize_all_tasks_cumulative(
-                    {k: v.numpy() if v is not None else None for k, v in normalized_dict.items()},
-                    save_path=os.path.join(vis_output_dir, f'cumulative_all_tasks_{layer_name}.png')
-                )
-        
-        print(f"Visualizations saved to: {vis_output_dir}")
+        generate_visualizations(testopt.output_path)
