@@ -22,10 +22,10 @@
 #  --ckpt_name "all3_1v1_dot.ckpt" \
 #  --output_path "output/all3_rec/L_1v1_dot/" 
 
- CUDA_VISIBLE_DEVICES=6 python test.py \
- --mode 3 \
+ CUDA_VISIBLE_DEVICES=5 python test.py \
+ --mode 1 \
  --denoise_path "/mnt/netdisk2/zhangyf/datasets/Denoise/test/BSD68/" \
  --derain_path "/mnt/netdisk2/zhangyf/datasets/" \
  --dehaze_path "/mnt/netdisk2/zhangyf/datasets/SOTS/outdoor/" \
- --ckpt_name "all3_1v1_dot.ckpt" \
- --output_path "output/all3_rec/notile/L_1v1_dot/" 
+ --ckpt_name "normalize_proto.ckpt" \
+ --output_path "output/normalize_proto_rain/rainH/notile/" 

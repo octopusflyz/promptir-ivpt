@@ -111,15 +111,17 @@ class PrototypeBasedPrompt(nn.Module):
         # 总是在 __init__ 时初始化，确保参数顺序一致
         self.prototypes = nn.Parameter(torch.randn(1, num_prototypes, h, w))
     
-    def forward(self, feature_map):
+    def forward(self, feature_map, return_similarity=False):
         """
         前向传播
         
         参数:
             feature_map: torch.Tensor, 形状为 (B, C, H, W)，输入的 feature map
+            return_similarity: bool, 是否返回相似度权重（用于计算正交损失）
         
         返回:
             channel_weights: torch.Tensor, 形状为 (B, C)，channel 维度的权重向量
+            similarity_weights: torch.Tensor, 形状为 (B, num_prototypes, C)，相似度权重（仅当return_similarity=True时返回）
         """
         B, C, H, W = feature_map.shape
         spatial_size = H * W
@@ -133,7 +135,7 @@ class PrototypeBasedPrompt(nn.Module):
         else:
             # prototypes_current = self.prototypes
             # # 临时插值到当前特征图尺寸，不修改训练得到的参数
-            print("interpolate prototypes to current feature map size")
+            #print("interpolate prototypes to current feature map size")
             prototypes_current = F.interpolate(
                 self.prototypes,
                 size=(H, W),
@@ -155,26 +157,63 @@ class PrototypeBasedPrompt(nn.Module):
         # 注意：这里不对每个 prototype 进行归一化，因为确实可能某个 prototype 比另一些更相似
         channel_weights = similarity_weights.mean(dim=1)  # (B, C)
         
+        if return_similarity:
+            return channel_weights, similarity_weights
         return channel_weights
     
-    def apply_to_embedding(self, feature_map, embedding):
+    def apply_to_embedding(self, feature_map, embedding, return_similarity=False):
         """
         将生成的权重向量应用到 embedding 上
         
         参数:
             feature_map: torch.Tensor, 形状为 (B, C, H, W)，输入的 feature map
             embedding: torch.Tensor, 形状为 (B, C)，原始的 embedding 向量
+            return_similarity: bool, 是否返回相似度权重（用于计算正交损失）
         
         返回:
             enhanced_embedding: torch.Tensor, 形状为 (B, C)，增强后的 embedding
+            similarity_weights: torch.Tensor, 形状为 (B, num_prototypes, C)，相似度权重（仅当return_similarity=True时返回）
         """
-        # 生成 channel 权重向量
-        channel_weights = self.forward(feature_map)
+        if return_similarity:
+            channel_weights, similarity_weights = self.forward(feature_map, return_similarity=True)
+        else:
+            channel_weights = self.forward(feature_map, return_similarity=False)
+            similarity_weights = None
         
         # 以指定权重与原始 embedding 相加
         enhanced_embedding = embedding + self.similarity_weight * channel_weights
         
+        if return_similarity:
+            return enhanced_embedding, similarity_weights
         return enhanced_embedding
+    
+    def compute_activation_orthogonality_loss(self, similarity_weights):
+        """
+        计算prototypes激活分布的正交性损失
+        鼓励不同prototypes关注不同的channels
+        
+        参数:
+            similarity_weights: (B, num_prototypes, C)，相似度权重
+        
+        返回:
+            ortho_loss: torch.Tensor, 正交性损失值
+        """
+        # 对每个prototype，计算其batch维度平均激活强度: (num_prototypes, C)
+        proto_activation_profile = similarity_weights.abs().mean(dim=0)  # (num_prototypes, C)
+        
+        # L2归一化每个prototype的激活分布
+        proto_activation_norm = F.normalize(proto_activation_profile, p=2, dim=1)  # (num_prototypes, C)
+        
+        # 计算prototypes激活分布之间的相似度矩阵: (num_prototypes, num_prototypes)
+        activation_sim_matrix = torch.mm(proto_activation_norm, proto_activation_norm.t())
+        
+        # 我们希望这个矩阵接近单位矩阵（不同prototypes的激活分布正交）
+        identity = torch.eye(self.num_prototypes, device=similarity_weights.device, dtype=similarity_weights.dtype)
+        
+        # 正交性损失：最小化相似度矩阵与单位矩阵的差异
+        ortho_loss = F.mse_loss(activation_sim_matrix, identity)
+        
+        return ortho_loss
     
     def _load_from_state_dict(self, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs):
         """

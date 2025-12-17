@@ -23,14 +23,15 @@ from lightning.pytorch.callbacks import ModelCheckpoint  # 模型检查点回调
 
 # PromptIR模型类，继承自PyTorch Lightning的LightningModule
 class PromptIRModel(pl.LightningModule):
-    def __init__(self):
+    def __init__(self, ortho_loss_weight=0.01):
         super().__init__()
         # 使用全局变量SIMILARITY_WEIGHT，不再通过参数传入
         # 这样确保模型初始化时总是使用相同的值，参数顺序一致
         self.net = PromptIR(decoder=True)  # 使用全局变量SIMILARITY_WEIGHT
         self.loss_fn  = nn.L1Loss()  # 使用L1损失函数
+        self.ortho_loss_weight = ortho_loss_weight  # 正交损失权重，可调整
     
-    def forward(self,x):
+    def forward(self, x):
         return self.net(x)  # 前向传播
     
     def training_step(self, batch, batch_idx):
@@ -39,13 +40,23 @@ class PromptIRModel(pl.LightningModule):
         # training_step定义训练循环
         # 它独立于forward
         ([clean_name, de_id], degrad_patch, clean_patch) = batch  # 解包批次数据
-        restored = self.net(degrad_patch)  # 通过网络恢复图像
+        
+        # 前向传播，返回正交损失
+        restored, ortho_loss = self.net(degrad_patch, return_ortho_loss=True)
 
-        loss = self.loss_fn(restored,clean_patch)  # 计算损失
+        # 主损失
+        main_loss = self.loss_fn(restored, clean_patch)
+        
+        # 总损失
+        total_loss = main_loss + self.ortho_loss_weight * ortho_loss
+        
         # Logging to TensorBoard (if installed) by default
         # 默认记录到TensorBoard（如果已安装）
-        self.log("train_loss", loss)
-        return loss
+        self.log("train_loss", main_loss, on_step=True, on_epoch=True)
+        self.log("ortho_loss", ortho_loss, on_step=True, on_epoch=True)
+        self.log("total_loss", total_loss, on_step=True, on_epoch=True)
+        
+        return total_loss
     
     def lr_scheduler_step(self,scheduler,metric):
         scheduler.step(self.current_epoch)  # 根据当前epoch更新学习率调度器
