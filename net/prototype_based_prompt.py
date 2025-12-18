@@ -48,18 +48,18 @@ def compute_similarity_batch(feature_map_flat, prototypes_batch):
     # ===============================
     # 点积相似度（当前使用的方式）
     # ===============================
-    # 计算点积: (B, num_prototypes, C, H*W) -> sum over H*W -> (B, num_prototypes, C)
-    similarity_weights = (feature_expanded * prototypes_expanded).sum(dim=3)  # (B, num_prototypes, C)
+    # # 计算点积: (B, num_prototypes, C, H*W) -> sum over H*W -> (B, num_prototypes, C)
+    # similarity_weights = (feature_expanded * prototypes_expanded).sum(dim=3)  # (B, num_prototypes, C)
     
     # =========================================
     # 余弦相似度（如需使用，取消下面代码的注释）
     # =========================================
-    # dot_product = (feature_expanded * prototypes_expanded).sum(dim=3)  # (B, num_prototypes, C)
-    # feature_norm = torch.norm(feature_map_flat, dim=2, keepdim=True)  # (B, C, 1)
-    # prototypes_norm = torch.norm(prototypes_batch, dim=2, keepdim=True)  # (B, num_prototypes, 1)
-    # feature_norm_expanded = feature_norm.unsqueeze(1)  # (B, 1, C, 1)
-    # prototypes_norm_expanded = prototypes_norm.unsqueeze(2)  # (B, num_prototypes, 1, 1)
-    # similarity_weights = dot_product / (feature_norm_expanded * prototypes_norm_expanded + 1e-8).squeeze(3)
+    dot_product = (feature_expanded * prototypes_expanded).sum(dim=3)  # (B, num_prototypes, C)
+    feature_norm = torch.norm(feature_map_flat, dim=2, keepdim=True)  # (B, C, 1)
+    prototypes_norm = torch.norm(prototypes_batch, dim=2, keepdim=True)  # (B, num_prototypes, 1)
+    feature_norm_expanded = feature_norm.unsqueeze(1)  # (B, 1, C, 1)
+    prototypes_norm_expanded = prototypes_norm.unsqueeze(2)  # (B, num_prototypes, 1, 1)
+    similarity_weights = dot_product / (feature_norm_expanded * prototypes_norm_expanded + 1e-8).squeeze(3)
     
     # =================================================
     # 欧氏距离的负值作为相似度（如需使用，取消注释）
@@ -212,6 +212,11 @@ class PrototypeBasedPrompt(nn.Module):
         
         # 正交性损失：最小化相似度矩阵与单位矩阵的差异
         ortho_loss = F.mse_loss(activation_sim_matrix, identity)
+        
+        # 归一化：使损失值在 [0, 1] 范围内
+        # 理论最大值：如果完全不正交，MSE最大约为 num_prototypes^2
+        # 归一化到 [0, 1] 范围，使权重参数更有意义
+        ortho_loss = ortho_loss / (self.num_prototypes ** 2)
         
         return ortho_loss
     

@@ -23,7 +23,7 @@ from lightning.pytorch.callbacks import ModelCheckpoint  # 模型检查点回调
 
 # PromptIR模型类，继承自PyTorch Lightning的LightningModule
 class PromptIRModel(pl.LightningModule):
-    def __init__(self, ortho_loss_weight=0.01):
+    def __init__(self, ortho_loss_weight=1):
         super().__init__()
         # 使用全局变量SIMILARITY_WEIGHT，不再通过参数传入
         # 这样确保模型初始化时总是使用相同的值，参数顺序一致

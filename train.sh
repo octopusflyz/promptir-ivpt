@@ -10,8 +10,8 @@
  
 CUDA_VISIBLE_DEVICES="2,7,5,6,3,4" python train.py \
  --derain_dir "/mnt/netdisk2/zhangyf/datasets/RainTrainH/" \
- --ckpt_dir "train_ckpt/normalize_proto/v1/"\
- --resume_from_checkpoint "train_ckpt/normalize_proto/v1/"\
+ --ckpt_dir "train_ckpt/normalize_proto/v4_divide_w=1_cosine/"\
+ --resume_from_checkpoint "train_ckpt/normalize_proto/v4_divide_w=1_cosine/"\
  --batch_size 4 \
  --de_type derain \
  --num_gpus 6
