@@ -8,10 +8,10 @@
 #  --num_gpus 6
 
  
-CUDA_VISIBLE_DEVICES="2,3,5,6,4,7" python train.py \
- --derain_dir "/mnt/netdisk2/zhangyf/datasets/RainTrainH/" \
- --ckpt_dir "train_ckpt/mambair_ss2d/v6_H_abaltion_mamba/"\
- --resume_from_checkpoint "train_ckpt/mambair_ss2d/v6_H_abaltion_mamba/"\
+CUDA_VISIBLE_DEVICES="2,1,6,7" python train.py \
+ --derain_dir "/mnt/netdisk2/zhangyf/datasets/RainTrainL/" \
+ --ckpt_dir "train_ckpt/mambair_ss2d/v7_L_abaltion_mamba/"\
+ --resume_from_checkpoint "train_ckpt/mambair_ss2d/v7_L_abaltion_mamba/"\
  --batch_size 2 \
  --de_type derain \
- --num_gpus 6
+ --num_gpus 4
