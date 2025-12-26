@@ -111,7 +111,7 @@ class PrototypeBasedPrompt(nn.Module):
         # 总是在 __init__ 时初始化，确保参数顺序一致
         self.prototypes = nn.Parameter(torch.randn(1, num_prototypes, h, w))
     
-    def forward(self, feature_map, return_similarity=False):
+    def forward(self, feature_map, prototype_indices=None, return_similarity=False):
         """
         前向传播
         
@@ -133,9 +133,7 @@ class PrototypeBasedPrompt(nn.Module):
         if proto_H == H and proto_W == W:
             prototypes_current = self.prototypes
         else:
-            # prototypes_current = self.prototypes
-            # # 临时插值到当前特征图尺寸，不修改训练得到的参数
-            #print("interpolate prototypes to current feature map size")
+            # 临时插值到当前特征图尺寸，不修改训练得到的参数
             prototypes_current = F.interpolate(
                 self.prototypes,
                 size=(H, W),
@@ -143,12 +141,26 @@ class PrototypeBasedPrompt(nn.Module):
                 align_corners=False
             )
         
+        # ========== 关键：根据 prototype_indices 选择 prototypes ==========
+        if prototype_indices is not None:
+            # 支持 list 或 tensor
+            if isinstance(prototype_indices, list):
+                prototype_indices = torch.tensor(prototype_indices, device=prototypes_current.device, dtype=torch.long)
+            elif isinstance(prototype_indices, torch.Tensor):
+                prototype_indices = prototype_indices.long()
+            prototypes_selected = prototypes_current[:, prototype_indices, :, :]  # (1, len(indices), H, W)
+            num_prototypes_used = len(prototype_indices)
+        else:
+            prototypes_selected = prototypes_current
+            num_prototypes_used = self.num_prototypes
+        # ================================================================
+        
         # 将 feature map reshape 为 (B, C, H*W)
         feature_map_flat = feature_map.view(B, C, spatial_size)  # (B, C, H*W)
         
         # 将 prototypes 广播到 batch 维度并展平
-        prototypes_batch = prototypes_current.expand(B, -1, -1, -1)  # (B, num_prototypes, H, W)
-        prototypes_flat = prototypes_batch.reshape(B, self.num_prototypes, spatial_size)  # (B, num_prototypes, H*W)
+        prototypes_batch = prototypes_selected.expand(B, -1, -1, -1)  # (B, num_prototypes_used, H, W)
+        prototypes_flat = prototypes_batch.reshape(B, num_prototypes_used, spatial_size)  # (B, num_prototypes_used, H*W)
         
         # 使用相似度计算函数计算权重: (B, num_prototypes, C)
         similarity_weights = compute_similarity_batch(feature_map_flat, prototypes_flat)
@@ -161,7 +173,7 @@ class PrototypeBasedPrompt(nn.Module):
             return channel_weights, similarity_weights
         return channel_weights
     
-    def apply_to_embedding(self, feature_map, embedding, return_similarity=False):
+    def apply_to_embedding(self, feature_map, embedding, prototype_indices=None, return_similarity=False):
         """
         将生成的权重向量应用到 embedding 上
         
@@ -174,10 +186,11 @@ class PrototypeBasedPrompt(nn.Module):
             enhanced_embedding: torch.Tensor, 形状为 (B, C)，增强后的 embedding
             similarity_weights: torch.Tensor, 形状为 (B, num_prototypes, C)，相似度权重（仅当return_similarity=True时返回）
         """
+        # 将 prototype_indices 以关键字传递，避免位置参数冲突
         if return_similarity:
-            channel_weights, similarity_weights = self.forward(feature_map, return_similarity=True)
+            channel_weights, similarity_weights = self.forward(feature_map, prototype_indices=prototype_indices, return_similarity=True)
         else:
-            channel_weights = self.forward(feature_map, return_similarity=False)
+            channel_weights = self.forward(feature_map, prototype_indices=prototype_indices, return_similarity=False)
             similarity_weights = None
         
         # 以指定权重与原始 embedding 相加

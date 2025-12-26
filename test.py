@@ -16,6 +16,7 @@ from net.model import PromptIR  # PromptIR模型
 
 import lightning.pytorch as pl  # PyTorch Lightning框架
 import torch.nn.functional as F  # 神经网络函数
+from utils.simple_visualize import visualize_prototype_channels_cumulative, visualize_all_tasks_cumulative
 
 # PromptIR模型类，继承自PyTorch Lightning的LightningModule
 class PromptIRModel(pl.LightningModule):
@@ -52,12 +53,32 @@ class PromptIRModel(pl.LightningModule):
         return [optimizer],[scheduler]  # 返回优化器和调度器
 
 
+# 累积统计字典：{layer_name: {task_name: cumulative_similarity_weights}}
+similarity_stats = {
+    'prompt1': {'derain': None, 'dehaze': None, 'denoise_15': None, 'denoise_25': None, 'denoise_50': None},
+    'prompt2': {'derain': None, 'dehaze': None, 'denoise_15': None, 'denoise_25': None, 'denoise_50': None},
+    'prompt3': {'derain': None, 'dehaze': None, 'denoise_15': None, 'denoise_25': None, 'denoise_50': None}
+}
 
-# 去噪测试函数
-def test_Denoise(net, dataset, sigma=15):
+# 图片计数字典：{task_name: image_count}，用于归一化累积值
+image_counts = {
+    'derain': 0,
+    'dehaze': 0,
+    'denoise_15': 0,
+    'denoise_25': 0,
+    'denoise_50': 0
+}
+
+
+
+# 去噪测试函数（增加 task_name 支持并收集 similarity 权重）
+def test_Denoise(net, dataset, sigma=15, task_name=None):
     output_path = testopt.output_path + 'denoise/' + str(sigma) + '/'  # 设置输出路径
     subprocess.check_output(['mkdir', '-p', output_path])  # 创建输出目录
-    
+
+    # 确定任务名称
+    if task_name is None:
+        task_name = f'denoise_{sigma}'
 
     dataset.set_sigma(sigma)  # 设置数据集的噪声标准差
     testloader = DataLoader(dataset, batch_size=1, pin_memory=True, shuffle=False, num_workers=0)  # 创建测试数据加载器
@@ -65,7 +86,34 @@ def test_Denoise(net, dataset, sigma=15):
     psnr = AverageMeter()  # PSNR平均计
     ssim = AverageMeter()  # SSIM平均计
 
+    # 注册hook来记录similarity_weights
+    hooks = []
+    for layer_name in ['prompt1', 'prompt2', 'prompt3']:
+        prompt_module = getattr(net.net, layer_name).prototype_prompt
+        original_apply = prompt_module.apply_to_embedding
+
+        def make_wrapped_apply(layer, task, orig_apply):
+            def wrapped_apply(feature_map, embedding, prototype_indices=None, return_similarity=False):
+                # 在测试时，强制 return_similarity=True
+                enhanced_emb, sim_weights = orig_apply(feature_map, embedding, prototype_indices, return_similarity=True)
+
+                # 累积统计
+                if sim_weights is not None:
+                    sim_weights_cpu = torch.abs(sim_weights[0]).detach().cpu()  # (num_prototypes, C)
+                    if similarity_stats[layer][task] is None:
+                        similarity_stats[layer][task] = sim_weights_cpu
+                    else:
+                        similarity_stats[layer][task] += sim_weights_cpu
+
+                return enhanced_emb
+            return wrapped_apply
+
+        wrapped_apply = make_wrapped_apply(layer_name, task_name, original_apply)
+        prompt_module.apply_to_embedding = wrapped_apply
+        hooks.append((prompt_module, original_apply, layer_name))
+
     with torch.no_grad():  # 禁用梯度计算
+        image_count = 0  # 记录处理的图片数量
         for ([clean_name], degrad_patch, clean_patch) in tqdm(testloader):  # 遍历测试数据
             degrad_patch, clean_patch = degrad_patch.cuda(), clean_patch.cuda()  # 将数据移到GPU
 
@@ -75,15 +123,26 @@ def test_Denoise(net, dataset, sigma=15):
             psnr.update(temp_psnr, N)  # 更新PSNR
             ssim.update(temp_ssim, N)  # 更新SSIM
             save_image_tensor(restored, output_path + clean_name[0] + '.png')  # 保存恢复的图像
+            image_count += 1  # 增加图片计数
 
-        print("Denoise sigma=%d: psnr: %.2f, ssim: %.4f" % (sigma, psnr.avg, ssim.avg))  # 打印结果
+        # 更新图片计数
+        image_counts[task_name] = image_count
+        print("Denoise sigma=%d: psnr: %.2f, ssim: %.4f, images: %d" % (sigma, psnr.avg, ssim.avg, image_count))  # 打印结果
+
+    # 恢复原始方法
+    for prompt_module, original_apply, _ in hooks:
+        prompt_module.apply_to_embedding = original_apply
 
 
 
 # 去雨和去雾测试函数
-def test_Derain_Dehaze(net, dataset, task="derain"):
+def test_Derain_Dehaze(net, dataset, task="derain", task_name=None):
     output_path = testopt.output_path + task + '/'  # 设置输出路径
     subprocess.check_output(['mkdir', '-p', output_path])  # 创建输出目录
+
+    # 确定任务名称
+    if task_name is None:
+        task_name = task
 
     dataset.set_dataset(task)  # 设置数据集的任务类型
     testloader = DataLoader(dataset, batch_size=1, pin_memory=True, shuffle=False, num_workers=0)  # 创建测试数据加载器
@@ -91,7 +150,34 @@ def test_Derain_Dehaze(net, dataset, task="derain"):
     psnr = AverageMeter()  # PSNR平均计
     ssim = AverageMeter()  # SSIM平均计
 
+    # 注册hook来记录similarity_weights
+    hooks = []
+    for layer_name in ['prompt1', 'prompt2', 'prompt3']:
+        prompt_module = getattr(net.net, layer_name).prototype_prompt
+        original_apply = prompt_module.apply_to_embedding
+
+        def make_wrapped_apply(layer, task, orig_apply):
+            def wrapped_apply(feature_map, embedding, prototype_indices=None, return_similarity=False):
+                # 在测试时，强制 return_similarity=True
+                enhanced_emb, sim_weights = orig_apply(feature_map, embedding, prototype_indices, return_similarity=True)
+
+                # 累积统计
+                if sim_weights is not None:
+                    sim_weights_cpu = torch.abs(sim_weights[0]).detach().cpu()  # (num_prototypes, C)
+                    if similarity_stats[layer][task] is None:
+                        similarity_stats[layer][task] = sim_weights_cpu
+                    else:
+                        similarity_stats[layer][task] += sim_weights_cpu
+
+                return enhanced_emb
+            return wrapped_apply
+
+        wrapped_apply = make_wrapped_apply(layer_name, task_name, original_apply)
+        prompt_module.apply_to_embedding = wrapped_apply
+        hooks.append((prompt_module, original_apply, layer_name))
+
     with torch.no_grad():  # 禁用梯度计算
+        image_count = 0  # 记录处理的图片数量
         for ([degraded_name], degrad_patch, clean_patch) in tqdm(testloader):  # 遍历测试数据
             degrad_patch, clean_patch = degrad_patch.cuda(), clean_patch.cuda()  # 将数据移到GPU
 
@@ -101,7 +187,76 @@ def test_Derain_Dehaze(net, dataset, task="derain"):
             ssim.update(temp_ssim, N)  # 更新SSIM
 
             save_image_tensor(restored, output_path + degraded_name[0] + '.png')  # 保存恢复的图像
-        print("PSNR: %.2f, SSIM: %.4f" % (psnr.avg, ssim.avg))  # 打印结果
+            image_count += 1  # 增加图片计数
+
+        # 更新图片计数
+        image_counts[task_name] = image_count
+        print("PSNR: %.2f, SSIM: %.4f, images: %d" % (psnr.avg, ssim.avg, image_count))  # 打印结果
+
+    # 恢复原始方法
+    for prompt_module, original_apply, _ in hooks:
+        prompt_module.apply_to_embedding = original_apply
+
+
+# 新增：生成可视化的通用函数
+def generate_visualizations(output_path):
+    """
+    生成prototype-channel激活的可视化图
+
+    参数:
+        output_path: str, 输出路径
+    """
+    print("\nGenerating visualizations...")
+    vis_output_dir = os.path.join(output_path, 'visualization/')
+    subprocess.check_output(['mkdir', '-p', vis_output_dir])
+
+    for layer_name in ['prompt1', 'prompt2', 'prompt3']:
+        layer_dict = similarity_stats[layer_name]
+
+        # ========== 对累积值进行归一化（除以图片数量，得到平均激活强度） ==========
+        normalized_dict = {}
+        for task_name, sim_weights in layer_dict.items():
+            if sim_weights is not None and image_counts.get(task_name, 0) > 0:
+                # 除以图片数量，得到平均激活强度
+                normalized_dict[task_name] = sim_weights / image_counts[task_name]
+                print(f"  {layer_name} - {task_name}: {image_counts[task_name]} images, normalized")
+            else:
+                normalized_dict[task_name] = None
+        # ============================================================================
+
+        # ========== 计算该层的全局min和max（用于全局归一化） ==========
+        all_values = []
+        for task_name, sim_weights in normalized_dict.items():
+            if sim_weights is not None:
+                all_values.append(torch.abs(sim_weights).numpy())
+
+        if len(all_values) > 0:
+            global_min = min(v.min() for v in all_values)
+            global_max = max(v.max() for v in all_values)
+        else:
+            global_min, global_max = None, None
+        # ============================================================
+
+        # 为每个任务生成单独的热力图（使用全局归一化）
+        for task_name, sim_weights in normalized_dict.items():
+            if sim_weights is not None:
+                visualize_prototype_channels_cumulative(
+                    sim_weights.numpy(),
+                    task_name=task_name,
+                    save_path=os.path.join(vis_output_dir, f'cumulative_{task_name}_{layer_name}.png'),
+                    vmin=global_min,  # 使用全局最小值
+                    vmax=global_max   # 使用全局最大值
+                )
+
+        # 生成所有已测试任务的对比图（使用全局归一化，函数内部会计算）
+        all_tasks_dict = {k: v.numpy() if v is not None else None for k, v in normalized_dict.items()}
+        if any(v is not None for v in all_tasks_dict.values()):
+            visualize_all_tasks_cumulative(
+                all_tasks_dict,
+                save_path=os.path.join(vis_output_dir, f'cumulative_all_tasks_{layer_name}.png')
+            )
+
+    print(f"Visualizations saved to: {vis_output_dir}")
 
 
 # 主程序入口
@@ -156,13 +311,16 @@ if __name__ == '__main__':
     if testopt.mode == 0:  # 去噪模式
         for testset,name in zip(denoise_tests,denoise_splits) :
             print('Start {} testing Sigma=15...'.format(name))  # 开始测试sigma=15
-            test_Denoise(net, testset, sigma=15)
+            test_Denoise(net, testset, sigma=15, task_name='denoise_15')
 
             print('Start {} testing Sigma=25...'.format(name))  # 开始测试sigma=25
-            test_Denoise(net, testset, sigma=25)
+            test_Denoise(net, testset, sigma=25, task_name='denoise_25')
 
             print('Start {} testing Sigma=50...'.format(name))  # 开始测试sigma=50
-            test_Denoise(net, testset, sigma=50)
+            test_Denoise(net, testset, sigma=50, task_name='denoise_50')
+        
+        # 生成可视化
+        generate_visualizations(testopt.output_path)
     elif testopt.mode == 1:  # 去雨模式
         print('Start testing rain streak removal...')  # 开始测试雨条纹去除
         derain_base_path = testopt.derain_path  # 去雨基础路径
@@ -170,25 +328,31 @@ if __name__ == '__main__':
             print('Start testing {} rain streak removal...'.format(name))  # 开始测试特定数据集的雨条纹去除
             testopt.derain_path = os.path.join(derain_base_path,name)  # 拼接路径
             derain_set = DerainDehazeDataset(testopt,addnoise=False,sigma=15)  # 创建去雨数据集
-            test_Derain_Dehaze(net, derain_set, task="derain")  # 执行去雨测试
+            test_Derain_Dehaze(net, derain_set, task="derain", task_name="derain")  # 执行去雨测试
+        
+        # 生成可视化
+        generate_visualizations(testopt.output_path)
     elif testopt.mode == 2:  # 去雾模式（SOTS）
         print('Start testing SOTS...')  # 开始测试SOTS
         derain_base_path = testopt.derain_path  # 去雨基础路径（复用）
         name = derain_splits[0]  # 使用第一个分割
         testopt.derain_path = os.path.join(derain_base_path,name)  # 拼接路径
         derain_set = DerainDehazeDataset(testopt,addnoise=False,sigma=15)  # 创建数据集
-        test_Derain_Dehaze(net, derain_set, task="SOTS_outdoor")  # 执行SOTS户外测试
+        test_Derain_Dehaze(net, derain_set, task="dehaze", task_name="dehaze")  # 执行去雾测试
+        
+        # 生成可视化
+        generate_visualizations(testopt.output_path)
     elif testopt.mode == 3:  # 全任务模式
         # 去噪测试
         for testset,name in zip(denoise_tests,denoise_splits) :
             print('Start {} testing Sigma=15...'.format(name))
-            test_Denoise(net, testset, sigma=15)
+            test_Denoise(net, testset, sigma=15, task_name='denoise_15')
 
             print('Start {} testing Sigma=25...'.format(name))
-            test_Denoise(net, testset, sigma=25)
+            test_Denoise(net, testset, sigma=25, task_name='denoise_25')
 
             print('Start {} testing Sigma=50...'.format(name))
-            test_Denoise(net, testset, sigma=50)
+            test_Denoise(net, testset, sigma=50, task_name='denoise_50')
 
         # 去雨测试
         derain_base_path = testopt.derain_path  # 去雨基础路径
@@ -197,7 +361,10 @@ if __name__ == '__main__':
             print('Start testing {} rain streak removal...'.format(name))  # 开始测试雨条纹去除
             testopt.derain_path = os.path.join(derain_base_path,name)  # 拼接路径
             derain_set = DerainDehazeDataset(testopt,addnoise=False,sigma=15)  # 创建去雨数据集
-            test_Derain_Dehaze(net, derain_set, task="derain")  # 执行去雨测试
+            test_Derain_Dehaze(net, derain_set, task="derain", task_name="derain")  # 执行去雨测试
 
         print('Start testing SOTS...')  # 开始测试SOTS
-        test_Derain_Dehaze(net, derain_set, task="dehaze")  # 执行去雾测试
+        test_Derain_Dehaze(net, derain_set, task="dehaze", task_name="dehaze")  # 执行去雾测试
+        
+        # 生成可视化
+        generate_visualizations(testopt.output_path)

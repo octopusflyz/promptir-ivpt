@@ -16,6 +16,7 @@ from utils.image_io import save_image_tensor  # 图像输入输出工具
 from net.model import PromptIR  # PromptIR模型
 
 import lightning.pytorch as pl  # PyTorch Lightning框架
+from utils.simple_visualize import visualize_prototype_channels_cumulative, visualize_all_tasks_cumulative, visualize_derain_three_layers
 
 # PromptIR模型类，继承自PyTorch Lightning的LightningModule
 class PromptIRModel(pl.LightningModule):
@@ -479,6 +480,23 @@ def test_Denoise_tile(net, dataset, sigma=15, tile_size=128, tile_overlap=32, st
         print("Denoise sigma=%d (with tiling, method=%s): psnr: %.2f, ssim: %.4f" % (sigma, stitch_method, psnr.avg, ssim.avg))  # 打印结果
 
 
+# 累积统计字典：{layer_name: {task_name: cumulative_similarity_weights}}
+similarity_stats = {
+    'prompt1': {'derain': None, 'dehaze': None, 'denoise_15': None, 'denoise_25': None, 'denoise_50': None},
+    'prompt2': {'derain': None, 'dehaze': None, 'denoise_15': None, 'denoise_25': None, 'denoise_50': None},
+    'prompt3': {'derain': None, 'dehaze': None, 'denoise_15': None, 'denoise_25': None, 'denoise_50': None}
+}
+
+# 图片计数字典：{task_name: image_count}，用于归一化累积值
+image_counts = {
+    'derain': 0,
+    'dehaze': 0,
+    'denoise_15': 0,
+    'denoise_25': 0,
+    'denoise_50': 0
+}
+
+
 # 去雨和去雾测试函数（使用分块方法）
 def test_Derain_Dehaze_tile(net, dataset, task="derain", tile_size=128, tile_overlap=32, stitch_method='gaussian'):
     output_path = testopt.output_path + task + '_tile/'  # 设置输出路径
@@ -489,7 +507,33 @@ def test_Derain_Dehaze_tile(net, dataset, task="derain", tile_size=128, tile_ove
 
     psnr = AverageMeter()  # PSNR平均计
     ssim = AverageMeter()  # SSIM平均计
+    # 注册hook来记录similarity_weights（与 test.py 保持一致）
+    hooks = []
+    for layer_name in ['prompt1', 'prompt2', 'prompt3']:
+        prompt_module = getattr(net.net, layer_name).prototype_prompt
+        original_apply = prompt_module.apply_to_embedding
 
+        def make_wrapped_apply(layer, task, orig_apply):
+            def wrapped_apply(feature_map, embedding, prototype_indices=None, return_similarity=False):
+                # 在测试时，强制 return_similarity=True
+                enhanced_emb, sim_weights = orig_apply(feature_map, embedding, prototype_indices, return_similarity=True)
+
+                # 累积统计
+                if sim_weights is not None:
+                    sim_weights_cpu = torch.abs(sim_weights[0]).detach().cpu()  # (num_prototypes, C)
+                    if similarity_stats[layer][task] is None:
+                        similarity_stats[layer][task] = sim_weights_cpu
+                    else:
+                        similarity_stats[layer][task] += sim_weights_cpu
+
+                return enhanced_emb
+            return wrapped_apply
+
+        wrapped_apply = make_wrapped_apply(layer_name, task, original_apply)
+        prompt_module.apply_to_embedding = wrapped_apply
+        hooks.append((prompt_module, original_apply, layer_name))
+
+    image_count = 0
     with torch.no_grad():  # 禁用梯度计算
         for ([degraded_name], degrad_patch, clean_patch) in tqdm(testloader):  # 遍历测试数据
             degrad_patch, clean_patch = degrad_patch.cuda(), clean_patch.cuda()  # 将数据移到GPU
@@ -510,7 +554,14 @@ def test_Derain_Dehaze_tile(net, dataset, task="derain", tile_size=128, tile_ove
             ssim.update(temp_ssim, N)  # 更新SSIM
 
             save_image_tensor(restored, output_path + degraded_name[0] + '.png')  # 保存恢复的图像
-        print("%s (with tiling, method=%s): PSNR: %.2f, SSIM: %.4f" % (task, stitch_method, psnr.avg, ssim.avg))  # 打印结果
+            image_count += 1
+        # 更新图片计数
+        image_counts[task] = image_count
+        print("%s (with tiling, method=%s): PSNR: %.2f, SSIM: %.4f, images: %d" % (task, stitch_method, psnr.avg, ssim.avg, image_count))  # 打印结果
+
+    # 恢复原始方法
+    for prompt_module, original_apply, _ in hooks:
+        prompt_module.apply_to_embedding = original_apply
 
 
 # 主程序入口
@@ -550,7 +601,7 @@ if __name__ == '__main__':
 
     # 数据集分割
     denoise_splits = ["bsd68/"]  # 去噪数据集分割
-    derain_splits = ["Rain100L/"]  # 去雨数据集分割
+    derain_splits = ["RainTestH/"]  # 去雨数据集分割
 
     denoise_tests = []  # 去噪测试数据集列表
     derain_tests = []  # 去雨测试数据集列表
@@ -649,4 +700,54 @@ if __name__ == '__main__':
                               tile_size=testopt.tile_size,
                               tile_overlap=testopt.tile_overlap,
                               stitch_method=testopt.stitch_method)  # 执行去雾测试
+    # 在所有测试完成后尝试生成可视化
+    try:
+        from utils.simple_visualize import visualize_prototype_channels_cumulative, visualize_all_tasks_cumulative, visualize_derain_three_layers
+        def generate_visualizations(output_path):
+            print("\nGenerating visualizations...")
+            vis_output_dir = os.path.join(output_path, 'visualization/')
+            subprocess.check_output(['mkdir', '-p', vis_output_dir])
 
+            for layer_name in ['prompt1', 'prompt2', 'prompt3']:
+                layer_dict = similarity_stats[layer_name]
+                normalized_dict = {}
+                for task_name, sim_weights in layer_dict.items():
+                    if sim_weights is not None and image_counts.get(task_name, 0) > 0:
+                        normalized_dict[task_name] = sim_weights / image_counts[task_name]
+                    else:
+                        normalized_dict[task_name] = None
+
+                all_tasks_dict = {k: v.numpy() if v is not None else None for k, v in normalized_dict.items()}
+                if any(v is not None for v in all_tasks_dict.values()):
+                    visualize_all_tasks_cumulative(all_tasks_dict, save_path=os.path.join(vis_output_dir, f'cumulative_all_tasks_{layer_name}.png'))
+
+                for task_name, sim_weights in normalized_dict.items():
+                    if sim_weights is not None:
+                        visualize_prototype_channels_cumulative(sim_weights.numpy(), task_name=task_name, save_path=os.path.join(vis_output_dir, f'cumulative_{task_name}_{layer_name}.png'))
+
+            # derain 三层并排图
+            try:
+                if image_counts.get('derain', 0) > 0:
+                    def _normalized_for_task(layer):
+                        sim = similarity_stats[layer].get('derain')
+                        if sim is None:
+                            return None
+                        return sim / image_counts['derain']
+
+                    sim1 = _normalized_for_task('prompt1')
+                    sim2 = _normalized_for_task('prompt2')
+                    sim3 = _normalized_for_task('prompt3')
+
+                    if any(s is not None for s in (sim1, sim2, sim3)):
+                        s1 = sim1.numpy() if (hasattr(sim1, 'numpy')) else (sim1 if sim1 is not None else None)
+                        s2 = sim2.numpy() if (hasattr(sim2, 'numpy')) else (sim2 if sim2 is not None else None)
+                        s3 = sim3.numpy() if (hasattr(sim3, 'numpy')) else (sim3 if sim3 is not None else None)
+                        visualize_derain_three_layers(s1, s2, s3, save_path=os.path.join(vis_output_dir, 'cumulative_derain_three_layers.png'))
+            except Exception as e:
+                print("Failed to generate derain three-layer visualization:", e)
+
+            print(f"Visualizations saved to: {vis_output_dir}")
+
+        generate_visualizations(testopt.output_path)
+    except Exception as e:
+        print("Visualization generation skipped or failed:", e)
