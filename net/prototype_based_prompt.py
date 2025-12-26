@@ -19,7 +19,7 @@ import torch.nn.functional as F
 
 # 固定常量：similarity_weight（固定值，确保模型结构一致）
 # 如需修改，请直接修改这里的值，不要从外部传入参数
-SIMILARITY_WEIGHT = 1
+SIMILARITY_WEIGHT = 0
 
 
 def compute_similarity_batch(feature_map_flat, prototypes_batch):
@@ -48,18 +48,18 @@ def compute_similarity_batch(feature_map_flat, prototypes_batch):
     # ===============================
     # 点积相似度（当前使用的方式）
     # ===============================
-    # # 计算点积: (B, num_prototypes, C, H*W) -> sum over H*W -> (B, num_prototypes, C)
-    # similarity_weights = (feature_expanded * prototypes_expanded).sum(dim=3)  # (B, num_prototypes, C)
+    # 计算点积: (B, num_prototypes, C, H*W) -> sum over H*W -> (B, num_prototypes, C)
+    similarity_weights = (feature_expanded * prototypes_expanded).sum(dim=3)  # (B, num_prototypes, C)
     
     # =========================================
     # 余弦相似度（如需使用，取消下面代码的注释）
     # =========================================
-    dot_product = (feature_expanded * prototypes_expanded).sum(dim=3)  # (B, num_prototypes, C)
-    feature_norm = torch.norm(feature_map_flat, dim=2, keepdim=True)  # (B, C, 1)
-    prototypes_norm = torch.norm(prototypes_batch, dim=2, keepdim=True)  # (B, num_prototypes, 1)
-    feature_norm_expanded = feature_norm.unsqueeze(1)  # (B, 1, C, 1)
-    prototypes_norm_expanded = prototypes_norm.unsqueeze(2)  # (B, num_prototypes, 1, 1)
-    similarity_weights = dot_product / (feature_norm_expanded * prototypes_norm_expanded + 1e-8).squeeze(3)
+    # dot_product = (feature_expanded * prototypes_expanded).sum(dim=3)  # (B, num_prototypes, C)
+    # feature_norm = torch.norm(feature_map_flat, dim=2, keepdim=True)  # (B, C, 1)
+    # prototypes_norm = torch.norm(prototypes_batch, dim=2, keepdim=True)  # (B, num_prototypes, 1)
+    # feature_norm_expanded = feature_norm.unsqueeze(1)  # (B, 1, C, 1)
+    # prototypes_norm_expanded = prototypes_norm.unsqueeze(2)  # (B, num_prototypes, 1, 1)
+    # similarity_weights = dot_product / (feature_norm_expanded * prototypes_norm_expanded + 1e-8).squeeze(3)
     
     # =================================================
     # 欧氏距离的负值作为相似度（如需使用，取消注释）

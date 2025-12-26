@@ -274,7 +274,6 @@ class OverlapPatchEmbed(nn.Module):
 
 ##########################################################################
 ##---------- Prompt Gen Module -----------------------
-from .prototype_based_prompt import PrototypeBasedPrompt #更改
 
 class PromptGenBlock(nn.Module):
     def __init__(self,prompt_dim=128,prompt_len=5,prompt_size = 96,lin_dim = 192):
@@ -284,14 +283,8 @@ class PromptGenBlock(nn.Module):
         self.linear_layer = nn.Linear(lin_dim,prompt_len)
         self.conv3x3 = nn.Conv2d(prompt_dim,prompt_dim,kernel_size=3,stride=1,padding=1,bias=False)
         
-        # 初始化 prototype-based prompt 模块
-        # 传入 prompt_size 作为 spatial_hw，确保 prototypes 参数在初始化时就被创建
-        # 这避免了动态创建参数导致的参数顺序不一致问题
-        # PrototypeBasedPrompt 内部直接使用固定常量 SIMILARITY_WEIGHT，确保模型结构固定
-        self.prototype_prompt = PrototypeBasedPrompt(
-            num_prototypes=5, #改成15 
-            spatial_hw=(prompt_size, prompt_size)  # 使用 prompt_size 确保参数总是初始化
-        )
+        # prototypes removed for ablation: do not create PrototypeBasedPrompt
+        self.prototype_prompt = None
         
 
     def forward(self, x, return_ortho_loss=False):
@@ -308,16 +301,8 @@ class PromptGenBlock(nn.Module):
         # 生成权重
         emb = x.mean(dim=(-2,-1))  # 原始 embedding (B, C)
         
-        # 使用 prototype-based prompt 增强 embedding
-        if return_ortho_loss:
-            emb, similarity_weights = self.prototype_prompt.apply_to_embedding(
-                x, emb, return_similarity=True
-            )
-            # 计算正交损失
-            ortho_loss = self.prototype_prompt.compute_activation_orthogonality_loss(similarity_weights)
-        else:
-            emb = self.prototype_prompt.apply_to_embedding(x, emb, return_similarity=False)
-            ortho_loss = None
+        # prototypes ablation: do not modify embedding and do not compute ortho loss
+        ortho_loss = None
         
         prompt_weights = F.softmax(self.linear_layer(emb), dim=1)
 
@@ -452,7 +437,8 @@ class PromptIR(nn.Module):
             # 输入当前层特征，PGM模块加权求和算得prompt
             if return_ortho_loss:
                 dec3_param, ortho_loss3 = self.prompt3(latent, return_ortho_loss=True)
-                ortho_loss_total += ortho_loss3
+                if ortho_loss3 is not None:
+                    ortho_loss_total += ortho_loss3
             else:
                 dec3_param = self.prompt3(latent, return_ortho_loss=False)
             # 拼接F和P
@@ -471,7 +457,8 @@ class PromptIR(nn.Module):
         if self.decoder:
             if return_ortho_loss:
                 dec2_param, ortho_loss2 = self.prompt2(out_dec_level3, return_ortho_loss=True)
-                ortho_loss_total += ortho_loss2
+                if ortho_loss2 is not None:
+                    ortho_loss_total += ortho_loss2
             else:
                 dec2_param = self.prompt2(out_dec_level3, return_ortho_loss=False)
             out_dec_level3 = torch.cat([out_dec_level3, dec2_param], 1)
@@ -486,7 +473,8 @@ class PromptIR(nn.Module):
         if self.decoder:
             if return_ortho_loss:
                 dec1_param, ortho_loss1 = self.prompt1(out_dec_level2, return_ortho_loss=True)
-                ortho_loss_total += ortho_loss1
+                if ortho_loss1 is not None:
+                    ortho_loss_total += ortho_loss1
             else:
                 dec1_param = self.prompt1(out_dec_level2, return_ortho_loss=False)
             out_dec_level2 = torch.cat([out_dec_level2, dec1_param], 1)

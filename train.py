@@ -23,7 +23,7 @@ from lightning.pytorch.callbacks import ModelCheckpoint  # 模型检查点回调
 
 # PromptIR模型类，继承自PyTorch Lightning的LightningModule
 class PromptIRModel(pl.LightningModule):
-    def __init__(self, ortho_loss_weight=1):
+    def __init__(self, ortho_loss_weight=0):
         super().__init__()
         # 使用全局变量SIMILARITY_WEIGHT，不再通过参数传入
         # 这样确保模型初始化时总是使用相同的值，参数顺序一致
@@ -83,7 +83,8 @@ def save_training_config(opt, config_file_path):
     # 读取关键代码文件内容
     code_files = {
         'net/model.py': 'net/model.py',
-        'net/prototype_based_prompt.py': 'net/prototype_based_prompt.py'
+        'net/prototype_based_prompt.py': 'net/prototype_based_prompt.py',
+        'train.py': 'train.py'
     }
     
     code_contents = {}
@@ -180,7 +181,7 @@ def main():
     
     # 先初始化模型，确保模型结构在查找checkpoint之前就已经确定
     # 这样可以确保参数顺序一致，与 PromptIR 项目的做法一致
-    model = PromptIRModel()
+    model = PromptIRModel(ortho_loss_weight=0)
 
     # 处理checkpoint路径
     ckpt_path = None

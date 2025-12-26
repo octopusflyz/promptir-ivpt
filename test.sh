@@ -27,5 +27,5 @@
  --denoise_path "/mnt/netdisk2/zhangyf/datasets/Denoise/test/BSD68/" \
  --derain_path "/mnt/netdisk2/zhangyf/datasets/" \
  --dehaze_path "/mnt/netdisk2/zhangyf/datasets/SOTS/outdoor/" \
- --ckpt_name "mambair_ss2d_v1H.ckpt" \
- --output_path "output/mambair_ss2d/v1_H/" 
+ --ckpt_name "v4.ckpt" \
+ --output_path "output/mambair_ss2d/v4_H_only_enco&doco_dot/" 
