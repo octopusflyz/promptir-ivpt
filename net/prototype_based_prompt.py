@@ -200,39 +200,6 @@ class PrototypeBasedPrompt(nn.Module):
             return enhanced_embedding, similarity_weights
         return enhanced_embedding
     
-    def compute_activation_orthogonality_loss(self, similarity_weights):
-        """
-        计算prototypes激活分布的正交性损失
-        鼓励不同prototypes关注不同的channels
-        
-        参数:
-            similarity_weights: (B, num_prototypes, C)，相似度权重
-        
-        返回:
-            ortho_loss: torch.Tensor, 正交性损失值
-        """
-        # 对每个prototype，计算其batch维度平均激活强度: (num_prototypes, C)
-        proto_activation_profile = similarity_weights.abs().mean(dim=0)  # (num_prototypes, C)
-        
-        # L2归一化每个prototype的激活分布
-        proto_activation_norm = F.normalize(proto_activation_profile, p=2, dim=1)  # (num_prototypes, C)
-        
-        # 计算prototypes激活分布之间的相似度矩阵: (num_prototypes, num_prototypes)
-        activation_sim_matrix = torch.mm(proto_activation_norm, proto_activation_norm.t())
-        
-        # 我们希望这个矩阵接近单位矩阵（不同prototypes的激活分布正交）
-        identity = torch.eye(self.num_prototypes, device=similarity_weights.device, dtype=similarity_weights.dtype)
-        
-        # 正交性损失：最小化相似度矩阵与单位矩阵的差异
-        ortho_loss = F.mse_loss(activation_sim_matrix, identity)
-        
-        # 归一化：使损失值在 [0, 1] 范围内
-        # 理论最大值：如果完全不正交，MSE最大约为 num_prototypes^2
-        # 归一化到 [0, 1] 范围，使权重参数更有意义
-        ortho_loss = ortho_loss / (self.num_prototypes ** 2)
-        
-        return ortho_loss
-    
     def _load_from_state_dict(self, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs):
         """
         自定义加载逻辑，处理 prototypes 参数的加载

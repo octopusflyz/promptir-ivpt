@@ -294,31 +294,21 @@ class PromptGenBlock(nn.Module):
         )
         
 
-    def forward(self, x, return_ortho_loss=False):
+    def forward(self, x):
         """
         参数:
             x: 输入特征 (B, C, H, W)
-            return_ortho_loss: bool, 是否返回正交损失
-        
+
         返回:
             prompt: torch.Tensor, 生成的prompt
-            ortho_loss: torch.Tensor, 正交损失（仅当return_ortho_loss=True时返回）
         """
         B, C, H, W = x.shape
         # 生成权重
         emb = x.mean(dim=(-2,-1))  # 原始 embedding (B, C)
-        
+
         # 使用 prototype-based prompt 增强 embedding
-        if return_ortho_loss:
-            emb, similarity_weights = self.prototype_prompt.apply_to_embedding(
-                x, emb, return_similarity=True
-            )
-            # 计算正交损失
-            ortho_loss = self.prototype_prompt.compute_activation_orthogonality_loss(similarity_weights)
-        else:
-            emb = self.prototype_prompt.apply_to_embedding(x, emb, return_similarity=False)
-            ortho_loss = None
-        
+        emb = self.prototype_prompt.apply_to_embedding(x, emb, return_similarity=False)
+
         prompt_weights = F.softmax(self.linear_layer(emb), dim=1)
 
         # 先加权求和，再上采样
@@ -331,8 +321,6 @@ class PromptGenBlock(nn.Module):
         # conv细化
         prompt = self.conv3x3(prompt)
 
-        if return_ortho_loss:
-            return prompt, ortho_loss
         return prompt
 
 
@@ -421,18 +409,15 @@ class PromptIR(nn.Module):
                     
         self.output = nn.Conv2d(int(dim*2**1), out_channels, kernel_size=3, stride=1, padding=1, bias=bias)
 
-    def forward(self, inp_img, noise_emb=None, return_ortho_loss=False):
+    def forward(self, inp_img, noise_emb=None):
         """
         参数:
             inp_img: 输入图像
             noise_emb: 可选，噪声嵌入（保留原有接口兼容性）
-            return_ortho_loss: bool, 是否返回正交损失
-        
+
         返回:
             out_dec_level1: 恢复的图像
-            ortho_loss_total: 总的正交损失（仅当return_ortho_loss=True时返回）
         """
-        ortho_loss_total = 0
 
         inp_enc_level1 = self.patch_embed(inp_img)
 
@@ -450,11 +435,7 @@ class PromptIR(nn.Module):
         latent = self.latent(inp_enc_level4)
         if self.decoder:
             # 输入当前层特征，PGM模块加权求和算得prompt
-            if return_ortho_loss:
-                dec3_param, ortho_loss3 = self.prompt3(latent, return_ortho_loss=True)
-                ortho_loss_total += ortho_loss3
-            else:
-                dec3_param = self.prompt3(latent, return_ortho_loss=False)
+            dec3_param = self.prompt3(latent)
             # 拼接F和P
             latent = torch.cat([latent, dec3_param], 1)
             # 过一个Transformer block
@@ -467,13 +448,9 @@ class PromptIR(nn.Module):
         inp_dec_level3 = torch.cat([inp_dec_level3, out_enc_level3], 1)
         inp_dec_level3 = self.reduce_chan_level3(inp_dec_level3)
 
-        out_dec_level3 = self.decoder_level3(inp_dec_level3) 
+        out_dec_level3 = self.decoder_level3(inp_dec_level3)
         if self.decoder:
-            if return_ortho_loss:
-                dec2_param, ortho_loss2 = self.prompt2(out_dec_level3, return_ortho_loss=True)
-                ortho_loss_total += ortho_loss2
-            else:
-                dec2_param = self.prompt2(out_dec_level3, return_ortho_loss=False)
+            dec2_param = self.prompt2(out_dec_level3)
             out_dec_level3 = torch.cat([out_dec_level3, dec2_param], 1)
             out_dec_level3 = self.noise_level2(out_dec_level3)
             out_dec_level3 = self.reduce_noise_level2(out_dec_level3)
@@ -484,11 +461,7 @@ class PromptIR(nn.Module):
 
         out_dec_level2 = self.decoder_level2(inp_dec_level2)
         if self.decoder:
-            if return_ortho_loss:
-                dec1_param, ortho_loss1 = self.prompt1(out_dec_level2, return_ortho_loss=True)
-                ortho_loss_total += ortho_loss1
-            else:
-                dec1_param = self.prompt1(out_dec_level2, return_ortho_loss=False)
+            dec1_param = self.prompt1(out_dec_level2)
             out_dec_level2 = torch.cat([out_dec_level2, dec1_param], 1)
             out_dec_level2 = self.noise_level1(out_dec_level2)
             out_dec_level2 = self.reduce_noise_level1(out_dec_level2)
@@ -502,6 +475,4 @@ class PromptIR(nn.Module):
 
         out_dec_level1 = self.output(out_dec_level1) + inp_img
 
-        if return_ortho_loss:
-            return out_dec_level1, ortho_loss_total / 3  # 平均3层的损失
         return out_dec_level1

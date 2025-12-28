@@ -33,13 +33,13 @@
 #  --tile_overlap 32
 
 # 实际运行命令（根据你的需求取消注释并修改）
-CUDA_VISIBLE_DEVICES=7 python test_tile.py \
+CUDA_VISIBLE_DEVICES=4 python test_tile.py \
  --mode 1 \
  --denoise_path "/mnt/netdisk2/zhangyf/datasets/Denoise/test/BSD68/" \
  --derain_path "/mnt/netdisk2/zhangyf/datasets/" \
  --dehaze_path "/mnt/netdisk2/zhangyf/datasets/SOTS/outdoor/" \
- --ckpt_name "v8-L-cosine.ckpt" \
- --output_path "output/mambair_ss2d/v8_tile_visualize/" \
+ --ckpt_name "v3-119.ckpt" \
+ --output_path "output/mambair_ss2d/v3_tile_visualize/" \
  --tile_size 128 \
  --tile_overlap  64 \
  --stitch_method gaussian
