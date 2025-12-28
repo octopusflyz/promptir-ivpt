@@ -53,7 +53,7 @@ def visualize_prototype_channels_cumulative(similarity_weights, task_name="", sa
     plt.figure(figsize=(max(8, num_prototypes//2), max(12, num_channels//8)))
     
     # 不使用方格块，整张图展示
-    sns.heatmap(
+    hm = sns.heatmap(
         abs_similarity_transposed,  # 转置后的矩阵
         cmap=custom_cmap,  # 自定义colormap（白色->黄色->橙色->深红色）
         vmin=0 if vmin is None else max(0, vmin),  # 确保最小值至少为0
@@ -62,13 +62,30 @@ def visualize_prototype_channels_cumulative(similarity_weights, task_name="", sa
         fmt='.2f',
         cbar_kws={'label': 'Cumulative Activation Strength'},
         xticklabels=[f'P{i}' for i in range(num_prototypes)],  # X轴：prototypes
-        yticklabels=min(50, num_channels)  # Y轴：channels
+        yticklabels=False  # we'll set yticks explicitly to include the max channel
     )
-    
+
+    # 在左侧坐标轴上标注 channel ticks，并确保包含最大 channel（最后一个）
+    try:
+        step = 30
+        y_ticks = list(range(0, num_channels, step))
+        if len(y_ticks) == 0 or y_ticks[-1] != num_channels - 1:
+            y_ticks.append(num_channels - 1)
+        ax = plt.gca()
+        ax.set_yticks(y_ticks)
+        ax.set_yticklabels([str(t) for t in y_ticks])
+    except Exception:
+        pass
+
     plt.xlabel('Prototype Index', fontsize=12)
     plt.ylabel('Channel Index', fontsize=12)
     plt.title(f'Cumulative Prototype-Channel Activation: {task_name.upper()}', fontsize=14, fontweight='bold')
-    
+
+    # 在左下角标注总通道数
+    ax = plt.gca()
+    ax.text(0.02, 0.02, f'total channel={num_channels}', transform=ax.transAxes,
+            ha='left', va='bottom', fontsize=10, color='black', fontweight='bold')
+
     plt.tight_layout()
     if save_path:
         Path(save_path).parent.mkdir(parents=True, exist_ok=True)
@@ -132,7 +149,7 @@ def visualize_all_tasks_cumulative(similarity_dict, save_path=None):
         abs_similarity_transposed = abs_similarity.T  # (C, num_prototypes)
         
         # 不使用方格块，整张图展示
-        sns.heatmap(
+        hm = sns.heatmap(
             abs_similarity_transposed,  # 转置后的矩阵
             cmap=custom_cmap,  # 自定义colormap（白色->黄色->橙色->深红色）
             vmin=0 if global_min is None else max(0, global_min),  # 确保最小值至少为0
@@ -142,12 +159,26 @@ def visualize_all_tasks_cumulative(similarity_dict, save_path=None):
             cbar_kws={'label': 'Activation (Global Normalized)'},
             ax=axes[idx],
             xticklabels=[f'P{i}' for i in range(num_prototypes)],  # X轴：prototypes
-            yticklabels=min(30, num_channels)  # Y轴：channels
+            yticklabels=False  # set yticks explicitly to include max channel
         )
-        
+
+        # 设置左侧坐标轴 ticks，确保包含最大 channel
+        try:
+            step = 30
+            y_ticks = list(range(0, num_channels, step))
+            if len(y_ticks) == 0 or y_ticks[-1] != num_channels - 1:
+                y_ticks.append(num_channels - 1)
+            axes[idx].set_yticks(y_ticks)
+            axes[idx].set_yticklabels([str(t) for t in y_ticks])
+        except Exception:
+            pass
+
         axes[idx].set_xlabel('Prototype', fontsize=10)
         axes[idx].set_ylabel('Channel', fontsize=10)
         axes[idx].set_title(f'{task_label}', fontsize=12, fontweight='bold')
+        # 在左下角标注总通道数
+        axes[idx].text(0.02, 0.02, f'total channel={num_channels}', transform=axes[idx].transAxes,
+                      ha='left', va='bottom', fontsize=10, color='black', fontweight='bold')
     
     plt.suptitle('Cumulative Prototype-Channel Activation (All Tasks)', fontsize=16, fontweight='bold', y=1.02)
     plt.tight_layout()
@@ -206,7 +237,7 @@ def visualize_derain_three_layers(sim_prompt1, sim_prompt2, sim_prompt3, save_pa
         abs_sim = np.abs(s)
         abs_sim_T = abs_sim.T  # (C, num_prototypes)
 
-        sns.heatmap(
+        hm = sns.heatmap(
             abs_sim_T,
             cmap=custom_cmap,
             vmin=0 if global_min is None else max(0, global_min) if vmin is None else vmin,
@@ -216,17 +247,24 @@ def visualize_derain_three_layers(sim_prompt1, sim_prompt2, sim_prompt3, save_pa
             cbar_kws={'label': 'Activation (Global Normalized)'},
             ax=ax,
             xticklabels=[f'P{i}' for i in range(num_prototypes)],
-            yticklabels=min(30, num_channels)
+            yticklabels=False
         )
+        # 设置左侧坐标轴 ticks，确保包含最大 channel
+        try:
+            step = 30
+            y_ticks = list(range(0, num_channels, step))
+            if len(y_ticks) == 0 or y_ticks[-1] != num_channels - 1:
+                y_ticks.append(num_channels - 1)
+            ax.set_yticks(y_ticks)
+            ax.set_yticklabels([str(t) for t in y_ticks])
+        except Exception:
+            pass
         ax.set_xlabel('Prototype', fontsize=10)
         ax.set_ylabel('Channel', fontsize=10)
         ax.set_title(titles[idx], fontsize=12, fontweight='bold')
-        # 在子图上标注最大 channel 数（便于查看不同层通道范围）
-        try:
-            ax.text(1.02, 0.95, f'Max channel: {num_channels}', transform=ax.transAxes, 
-                    ha='left', va='top', fontsize=10, color='black')
-        except Exception:
-            pass
+        # 在左下角标注总通道数
+        ax.text(0.02, 0.02, f'total channel={num_channels}', transform=ax.transAxes,
+                ha='left', va='bottom', fontsize=10, color='black', fontweight='bold')
 
     plt.suptitle('Derain: Three Prompt Layers (Side-by-side)', fontsize=16, fontweight='bold', y=1.02)
     plt.tight_layout()
