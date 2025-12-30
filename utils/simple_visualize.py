@@ -81,11 +81,6 @@ def visualize_prototype_channels_cumulative(similarity_weights, task_name="", sa
     plt.ylabel('Channel Index', fontsize=12)
     plt.title(f'Cumulative Prototype-Channel Activation: {task_name.upper()}', fontsize=14, fontweight='bold')
 
-    # 在左下角标注总通道数
-    ax = plt.gca()
-    ax.text(0.02, 0.02, f'total channel={num_channels}', transform=ax.transAxes,
-            ha='left', va='bottom', fontsize=10, color='black', fontweight='bold')
-
     plt.tight_layout()
     if save_path:
         Path(save_path).parent.mkdir(parents=True, exist_ok=True)
@@ -176,9 +171,6 @@ def visualize_all_tasks_cumulative(similarity_dict, save_path=None):
         axes[idx].set_xlabel('Prototype', fontsize=10)
         axes[idx].set_ylabel('Channel', fontsize=10)
         axes[idx].set_title(f'{task_label}', fontsize=12, fontweight='bold')
-        # 在左下角标注总通道数
-        axes[idx].text(0.02, 0.02, f'total channel={num_channels}', transform=axes[idx].transAxes,
-                      ha='left', va='bottom', fontsize=10, color='black', fontweight='bold')
     
     plt.suptitle('Cumulative Prototype-Channel Activation (All Tasks)', fontsize=16, fontweight='bold', y=1.02)
     plt.tight_layout()
@@ -262,9 +254,6 @@ def visualize_derain_three_layers(sim_prompt1, sim_prompt2, sim_prompt3, save_pa
         ax.set_xlabel('Prototype', fontsize=10)
         ax.set_ylabel('Channel', fontsize=10)
         ax.set_title(titles[idx], fontsize=12, fontweight='bold')
-        # 在左下角标注总通道数
-        ax.text(0.02, 0.02, f'total channel={num_channels}', transform=ax.transAxes,
-                ha='left', va='bottom', fontsize=10, color='black', fontweight='bold')
 
     plt.suptitle('Derain: Three Prompt Layers (Side-by-side)', fontsize=16, fontweight='bold', y=1.02)
     plt.tight_layout()

@@ -8,10 +8,10 @@
 #  --num_gpus 6
 
  
-CUDA_VISIBLE_DEVICES="9,8,7,6,5,4,0,2" python train.py \
+CUDA_VISIBLE_DEVICES="0,1,2,3,4,5" python train.py \
  --derain_dir "/mnt/netdisk2/zhangyf/datasets/RainTrainH/" \
  --ckpt_dir "train_ckpt/mambair_ss2d/v14_H_final/"\
  --resume_from_checkpoint "train_ckpt/mambair_ss2d/v14_H_final/"\
- --batch_size 1 \
+ --batch_size 2 \
  --de_type derain \
- --num_gpus 8
+ --num_gpus 6
