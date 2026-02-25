@@ -601,7 +601,7 @@ if __name__ == '__main__':
 
     # 数据集分割
     denoise_splits = ["bsd68/"]  # 去噪数据集分割
-    derain_splits = ["RainTestH/"]  # 去雨数据集分割
+    derain_splits = ["Rain100L/"]  # 去雨数据集分割
 
     denoise_tests = []  # 去噪测试数据集列表
     derain_tests = []  # 去雨测试数据集列表
@@ -719,11 +719,11 @@ if __name__ == '__main__':
 
                 all_tasks_dict = {k: v.numpy() if v is not None else None for k, v in normalized_dict.items()}
                 if any(v is not None for v in all_tasks_dict.values()):
-                    visualize_all_tasks_cumulative(all_tasks_dict, save_path=os.path.join(vis_output_dir, f'cumulative_all_tasks_{layer_name}.png'))
+                    visualize_all_tasks_cumulative(all_tasks_dict, save_path=os.path.join(vis_output_dir, f'cumulative_all_tasks_{layer_name}.png'), vmin=0.0, vmax=3.0)
 
                 for task_name, sim_weights in normalized_dict.items():
                     if sim_weights is not None:
-                        visualize_prototype_channels_cumulative(sim_weights.numpy(), task_name=task_name, save_path=os.path.join(vis_output_dir, f'cumulative_{task_name}_{layer_name}.png'))
+                        visualize_prototype_channels_cumulative(sim_weights.numpy(), task_name=task_name, save_path=os.path.join(vis_output_dir, f'cumulative_{task_name}_{layer_name}.png'), vmin=0.0, vmax=3.0)
 
             # derain 三层并排图
             try:
@@ -742,7 +742,7 @@ if __name__ == '__main__':
                         s1 = sim1.numpy() if (hasattr(sim1, 'numpy')) else (sim1 if sim1 is not None else None)
                         s2 = sim2.numpy() if (hasattr(sim2, 'numpy')) else (sim2 if sim2 is not None else None)
                         s3 = sim3.numpy() if (hasattr(sim3, 'numpy')) else (sim3 if sim3 is not None else None)
-                        visualize_derain_three_layers(s1, s2, s3, save_path=os.path.join(vis_output_dir, 'cumulative_derain_three_layers.png'))
+                        visualize_derain_three_layers(s1, s2, s3, save_path=os.path.join(vis_output_dir, 'cumulative_derain_three_layers.png'), vmin=0.0, vmax=3.0)
             except Exception as e:
                 print("Failed to generate derain three-layer visualization:", e)
 

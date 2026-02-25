@@ -246,7 +246,7 @@ class DenoiseTestDataset(Dataset):
 
 
 class DerainDehazeDataset(Dataset):
-    def __init__(self, args, task="derain",addnoise = False,sigma = None):
+    def __init__(self, args, task="derain",addnoise = False,sigma = None, load_gt=True):
         super(DerainDehazeDataset, self).__init__()
         self.ids = []
         self.task_idx = 0
@@ -256,6 +256,7 @@ class DerainDehazeDataset(Dataset):
         self.toTensor = ToTensor()
         self.addnoise = addnoise
         self.sigma = sigma
+        self.load_gt = load_gt  # 新增：控制是否加载ground truth
 
         self.set_dataset(task)
     def _add_gaussian_noise(self, clean_patch):
@@ -294,17 +295,25 @@ class DerainDehazeDataset(Dataset):
 
     def __getitem__(self, idx):
         degraded_path = self.ids[idx]
-        clean_path = self._get_gt_path(degraded_path)
 
         degraded_img = crop_img(np.array(Image.open(degraded_path).convert('RGB')), base=16)
         if self.addnoise:
             degraded_img,_ = self._add_gaussian_noise(degraded_img)
-        clean_img = crop_img(np.array(Image.open(clean_path).convert('RGB')), base=16)
 
-        clean_img, degraded_img = self.toTensor(clean_img), self.toTensor(degraded_img)
+        degraded_img = self.toTensor(degraded_img)
         degraded_name = degraded_path.split('/')[-1][:-4]
 
-        return [degraded_name], degraded_img, clean_img
+        if self.load_gt:
+            # 加载ground truth（用于性能评估）
+            clean_path = self._get_gt_path(degraded_path)
+            clean_img = crop_img(np.array(Image.open(clean_path).convert('RGB')), base=16)
+            clean_img = self.toTensor(clean_img)
+            return [degraded_name], degraded_img, clean_img
+        else:
+            # 不加载ground truth（仅用于图像恢复）
+            # 返回一个占位符，保持接口一致性
+            placeholder = torch.zeros_like(degraded_img)
+            return [degraded_name], degraded_img, placeholder
 
     def __len__(self):
         return self.length

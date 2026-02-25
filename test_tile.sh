@@ -38,8 +38,8 @@ CUDA_VISIBLE_DEVICES=4 python test_tile.py \
  --denoise_path "/mnt/netdisk2/zhangyf/datasets/Denoise/test/BSD68/" \
  --derain_path "/mnt/netdisk2/zhangyf/datasets/" \
  --dehaze_path "/mnt/netdisk2/zhangyf/datasets/SOTS/outdoor/" \
- --ckpt_name "v3-119.ckpt" \
- --output_path "output/mambair_ss2d/v3_tile_visualize/" \
+ --ckpt_name "v13-L-final.ckpt" \
+ --output_path "output/test/" \
  --tile_size 128 \
  --tile_overlap  64 \
  --stitch_method gaussian

@@ -91,14 +91,16 @@ def visualize_prototype_channels_cumulative(similarity_weights, task_name="", sa
     plt.close()
 
 
-def visualize_all_tasks_cumulative(similarity_dict, save_path=None):
+def visualize_all_tasks_cumulative(similarity_dict, save_path=None, vmin=None, vmax=None):
     """
     同时可视化5个任务的prototype-channel激活情况（累积统计）
     使用全局归一化，便于比较不同任务的激活程度
-    
+
     参数:
         similarity_dict: dict, {'derain': ..., 'dehaze': ..., 'denoise_15': ..., 'denoise_25': ..., 'denoise_50': ...}
         save_path: str, 保存路径
+        vmin: float, 可选，颜色范围的最小值
+        vmax: float, 可选，颜色范围的最大值
     """
     tasks = ['derain', 'dehaze', 'denoise_15', 'denoise_25', 'denoise_50']
     task_labels = ['Derain', 'Dehaze', 'Denoise-15', 'Denoise-25', 'Denoise-50']
@@ -147,8 +149,8 @@ def visualize_all_tasks_cumulative(similarity_dict, save_path=None):
         hm = sns.heatmap(
             abs_similarity_transposed,  # 转置后的矩阵
             cmap=custom_cmap,  # 自定义colormap（白色->黄色->橙色->深红色）
-            vmin=0 if global_min is None else max(0, global_min),  # 确保最小值至少为0
-            vmax=global_max,  # 使用全局最大值
+            vmin=0 if vmin is None else vmin,  # 使用指定的最小值或默认值
+            vmax=global_max if vmax is None else vmax,  # 使用指定的最大值或全局最大值
             annot=False,
             fmt='.2f',
             cbar_kws={'label': 'Activation (Global Normalized)'},

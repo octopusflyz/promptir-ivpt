@@ -2,6 +2,7 @@ train_ckpt/
 wandb/
 _pycache/
 ckpt/
+mambair_ss2d/
 output/
 __pycache__/
 *.py[cod]
