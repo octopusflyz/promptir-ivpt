@@ -222,6 +222,7 @@ class MambaBlock(nn.Module):
             self.mamba_col = Mamba(d_model=dim)
         except Exception:
             self._use_mamba = False
+            print("no mamba")
             self.mamba_row = nn.Conv2d(dim, dim, kernel_size=(1,3), padding=(0,1), groups=dim, bias=bias)
             self.mamba_col = nn.Conv2d(dim, dim, kernel_size=(3,1), padding=(1,0), groups=dim, bias=bias)
 

@@ -388,7 +388,18 @@ if __name__ == '__main__':
     parser.add_argument('--no_metrics', action='store_true', 
                         help='不计算 NIQE 和 BRISQUE 指标（仅恢复图像）')
     
+    # 是否加载 ground truth（真实数据集测试时设为 False）
+    parser.add_argument('--load_gt', type=str, default='False',
+                        help='是否加载 ground truth (True/False, 默认False)')
+    
+    # 将字符串参数转换为布尔值
+    def str_to_bool(s):
+        return s.lower() in ('true', '1', 'yes', 'on')
+    
     testopt = parser.parse_args()
+    
+    # 转换 load_gt 为布尔值
+    testopt.load_gt = str_to_bool(testopt.load_gt)
     
     # 设置随机种子
     np.random.seed(0)
@@ -434,9 +445,10 @@ if __name__ == '__main__':
         dataset_name = testopt.dataset
     
     print(f"测试图像路径: {testopt.derain_path}")
+    print(f"加载 Ground Truth: {testopt.load_gt}")
     
-    # 创建数据集（不加载 GT，因为是真实数据集）
-    derain_set = DerainDehazeDataset(testopt, addnoise=False, sigma=15, load_gt=False)
+    # 创建数据集
+    derain_set = DerainDehazeDataset(testopt, addnoise=False, sigma=15, load_gt=testopt.load_gt)
     
     # 运行测试
     metrics = test_real_derain_niqe_brisque(

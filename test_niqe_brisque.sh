@@ -1,34 +1,42 @@
-#!/bin/bash
 # 真实雨数据集 NIQE & BRISQUE 测试脚本
+# 使用无参考图像质量评估指标，适用于没有 ground truth 的真实数据集
 
-# 设置 CUDA 设备
-export CUDA_VISIBLE_DEVICES=0
+# 示例：测试 DNN-SIRR 数据集
+# CUDA_VISIBLE_DEVICES=4 python test_niqe_brisque.py \
+#  --derain_path "/mnt/netdisk2/zhangyf/datasets/" \
+#  --dataset "DNN-SIRR" \
+#  --ckpt_name "v14-H-final.ckpt" \
+#  --output_path "output/niqe_brisque/" \
+#  --tile_size 256 \
+#  --tile_overlap 64 \
+#  --load_gt False
 
-# 参数设置
-CKPT_NAME="v14-H-final.ckpt"  # checkpoint 文件名
-DATASET="/mnt/netdisk2/zhangyf/datasets/IVIPC_DQA"       # 数据集名称 (注意：传入父目录，不是 input 子目录)
-TILE_SIZE=256             # 分块大小
-TILE_OVERLAP=64           # 分块重叠大小
+# 示例：测试其他真实雨数据集
+# CUDA_VISIBLE_DEVICES=4 python test_niqe_brisque.py \
+#  --derain_path "/mnt/netdisk2/zhangyf/datasets/" \
+#  --dataset "RainDrop" \
+#  --ckpt_name "v14-H-final.ckpt" \
+#  --output_path "output/niqe_brisque/" \
+#  --tile_size 256 \
+#  --tile_overlap 64 \
+#  --load_gt False
 
-# 输出路径
-OUTPUT_PATH="output/real"
+# 示例：只生成恢复图像，不计算指标（速度快）
+# CUDA_VISIBLE_DEVICES=4 python test_niqe_brisque.py \
+#  --derain_path "/mnt/netdisk2/zhangyf/datasets/" \
+#  --dataset "DNN-SIRR" \
+#  --ckpt_name "v14-H-final.ckpt" \
+#  --output_path "output/niqe_brisque/" \
+#  --tile_size 256 \
+#  --tile_overlap 64 \
+#  --no_metrics
 
-echo "=========================================="
-echo "真实雨数据集 NIQE & BRISQUE 测试"
-echo "=========================================="
-echo "Checkpoint: ${CKPT_NAME}"
-echo "数据集: ${DATASET}"
-echo "分块大小: ${TILE_SIZE}, 重叠: ${TILE_OVERLAP}"
-echo "=========================================="
-
-# 运行测试
-python test_niqe_brisque.py \
-    --cuda 0 \
-    --ckpt_name ${CKPT_NAME} \
-    --dataset ${DATASET} \
-    --tile_size ${TILE_SIZE} \
-    --tile_overlap ${TILE_OVERLAP} \
-    --output_path ${OUTPUT_PATH}
-
-echo "测试完成!"
-echo "输出保存在: ${OUTPUT_PATH}"
+# 实际运行命令
+CUDA_VISIBLE_DEVICES=4 python test_niqe_brisque.py \
+ --derain_path "/mnt/netdisk2/zhangyf/datasets/" \
+ --dataset "DNN-SIRR/" \
+ --ckpt_name "v14-H-final.ckpt" \
+ --output_path "output/niqe_brisque/" \
+ --tile_size 256 \
+ --tile_overlap 72 \
+ --load_gt False

@@ -23,9 +23,9 @@
 #  --output_path "output/all3_rec/L_1v1_dot/" 
 
  CUDA_VISIBLE_DEVICES=7 python test.py \
- --mode 1 \
+ --mode 3 \
  --denoise_path "/mnt/netdisk2/zhangyf/datasets/Denoise/test/BSD68/" \
  --derain_path "/mnt/netdisk2/zhangyf/datasets/" \
  --dehaze_path "/mnt/netdisk2/zhangyf/datasets/SOTS/outdoor/" \
- --ckpt_name "v14-H-final.ckpt" \
- --output_path "output/rain-rain/DNN-SIRR/notile/" 
+ --ckpt_name "epoch=63-step=569728.ckpt" \
+ --output_path "output/test0408/" 

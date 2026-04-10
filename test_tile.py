@@ -3,6 +3,7 @@ import argparse  # 用于解析命令行参数
 import subprocess  # 用于执行系统命令，如创建目录
 from tqdm import tqdm  # 进度条显示
 import numpy as np  # 数值计算库
+import time  # 时间统计
 
 import torch  # PyTorch深度学习框架
 from torch.utils.data import DataLoader  # 数据加载器
@@ -455,10 +456,15 @@ def test_Denoise_tile(net, dataset, sigma=15, tile_size=128, tile_overlap=32, st
 
     psnr = AverageMeter()  # PSNR平均计
     ssim = AverageMeter()  # SSIM平均计
+    inference_times = []  # 推理时间列表
 
     with torch.no_grad():  # 禁用梯度计算
         for ([clean_name], degrad_patch, clean_patch) in tqdm(testloader):  # 遍历测试数据
             degrad_patch, clean_patch = degrad_patch.cuda(), clean_patch.cuda()  # 将数据移到GPU
+
+            # 记录推理时间
+            torch.cuda.synchronize()
+            start_time = time.time()
 
             # 根据拼接方法选择不同的处理函数
             if stitch_method == 'simple':
@@ -470,6 +476,10 @@ def test_Denoise_tile(net, dataset, sigma=15, tile_size=128, tile_overlap=32, st
             else:
                 raise ValueError(f"Unknown stitch_method: {stitch_method}")
 
+            torch.cuda.synchronize()
+            end_time = time.time()
+            inference_times.append(end_time - start_time)
+            
             # 计算PSNR和SSIM
             temp_psnr, temp_ssim, N = compute_psnr_ssim(restored, clean_patch)  # 计算PSNR和SSIM
 
@@ -477,7 +487,10 @@ def test_Denoise_tile(net, dataset, sigma=15, tile_size=128, tile_overlap=32, st
             ssim.update(temp_ssim, N)  # 更新SSIM
             save_image_tensor(restored, output_path + clean_name[0] + '.png')  # 保存恢复的图像
 
-        print("Denoise sigma=%d (with tiling, method=%s): psnr: %.2f, ssim: %.4f" % (sigma, stitch_method, psnr.avg, ssim.avg))  # 打印结果
+        avg_inference_time = np.mean(inference_times) * 1000  # 转换为毫秒
+        fps = 1.0 / np.mean(inference_times)
+        print("Denoise sigma=%d (with tiling, method=%s): psnr: %.2f, ssim: %.4f, Avg Time: %.2f ms, FPS: %.2f" % 
+              (sigma, stitch_method, psnr.avg, ssim.avg, avg_inference_time, fps))  # 打印结果
 
 
 # 累积统计字典：{layer_name: {task_name: cumulative_similarity_weights}}
@@ -498,7 +511,7 @@ image_counts = {
 
 
 # 去雨和去雾测试函数（使用分块方法）
-def test_Derain_Dehaze_tile(net, dataset, task="derain", tile_size=128, tile_overlap=32, stitch_method='gaussian'):
+def test_Derain_Dehaze_tile(net, dataset, task="derain", tile_size=128, tile_overlap=32, stitch_method='gaussian', load_gt=True):
     output_path = testopt.output_path + task + '_tile/'  # 设置输出路径
     subprocess.check_output(['mkdir', '-p', output_path])  # 创建输出目录
 
@@ -534,9 +547,14 @@ def test_Derain_Dehaze_tile(net, dataset, task="derain", tile_size=128, tile_ove
         hooks.append((prompt_module, original_apply, layer_name))
 
     image_count = 0
+    inference_times = []  # 推理时间列表
     with torch.no_grad():  # 禁用梯度计算
         for ([degraded_name], degrad_patch, clean_patch) in tqdm(testloader):  # 遍历测试数据
             degrad_patch, clean_patch = degrad_patch.cuda(), clean_patch.cuda()  # 将数据移到GPU
+
+            # 记录推理时间
+            torch.cuda.synchronize()
+            start_time = time.time()
 
             # 根据拼接方法选择不同的处理函数
             if stitch_method == 'simple':
@@ -548,16 +566,30 @@ def test_Derain_Dehaze_tile(net, dataset, task="derain", tile_size=128, tile_ove
             else:
                 raise ValueError(f"Unknown stitch_method: {stitch_method}")
 
-            # 计算PSNR和SSIM
-            temp_psnr, temp_ssim, N = compute_psnr_ssim(restored, clean_patch)  # 计算PSNR和SSIM
-            psnr.update(temp_psnr, N)  # 更新PSNR
-            ssim.update(temp_ssim, N)  # 更新SSIM
+            torch.cuda.synchronize()
+            end_time = time.time()
+            inference_times.append(end_time - start_time)
+            
+            # 计算PSNR和SSIM（仅在有ground truth时计算）
+            if load_gt:
+                temp_psnr, temp_ssim, N = compute_psnr_ssim(restored, clean_patch)  # 计算PSNR和SSIM
+                psnr.update(temp_psnr, N)  # 更新PSNR
+                ssim.update(temp_ssim, N)  # 更新SSIM
 
             save_image_tensor(restored, output_path + degraded_name[0] + '.png')  # 保存恢复的图像
             image_count += 1
+        
+        avg_inference_time = np.mean(inference_times) * 1000  # 转换为毫秒
+        fps = 1.0 / np.mean(inference_times)
+        
         # 更新图片计数
         image_counts[task] = image_count
-        print("%s (with tiling, method=%s): PSNR: %.2f, SSIM: %.4f, images: %d" % (task, stitch_method, psnr.avg, ssim.avg, image_count))  # 打印结果
+        if load_gt:
+            print("%s (with tiling, method=%s): PSNR: %.2f, SSIM: %.4f, images: %d, Avg Time: %.2f ms, FPS: %.2f" % 
+                  (task, stitch_method, psnr.avg, ssim.avg, image_count, avg_inference_time, fps))  # 打印结果
+        else:
+            print("%s (with tiling, method=%s, real-world test): images: %d, Avg Time: %.2f ms, FPS: %.2f" % 
+                  (task, stitch_method, image_count, avg_inference_time, fps))  # 打印结果（无GT）
 
     # 恢复原始方法
     for prompt_module, original_apply, _ in hooks:
@@ -588,7 +620,18 @@ if __name__ == '__main__':
                         choices=['simple', 'gaussian', 'grid_center'],
                         help='Stitching method: simple (uniform average), gaussian (Gaussian weighting), grid_center (grid-based center crop) (default: gaussian)')
     
+    # 是否加载 ground truth（真实数据集测试时设为 False）
+    parser.add_argument('--load_gt', type=str, default='True',
+                        help='Whether to load ground truth images (set to False for real-world testing without target)')
+    
+    # 将字符串参数转换为布尔值
+    def str_to_bool(s):
+        return s.lower() in ('true', '1', 'yes', 'on')
+    
     testopt = parser.parse_args()  # 解析参数
+    
+    # 将字符串参数转换为布尔值
+    testopt.load_gt = str_to_bool(testopt.load_gt)
     
 
     # 设置随机种子
@@ -601,7 +644,7 @@ if __name__ == '__main__':
 
     # 数据集分割
     denoise_splits = ["bsd68/"]  # 去噪数据集分割
-    derain_splits = ["Rain100L/"]  # 去雨数据集分割
+    derain_splits = ["RainTestH/"]  # 去雨数据集分割
 
     denoise_tests = []  # 去噪测试数据集列表
     derain_tests = []  # 去雨测试数据集列表
@@ -618,6 +661,25 @@ if __name__ == '__main__':
 
     net  = PromptIRModel().load_from_checkpoint(ckpt_path).cuda()  # 加载模型并移到GPU
     net.eval()  # 设置为评估模式
+
+    # ========== 计算 FLOPs, Params ==========
+    print("\n========== Model Complexity ==========")
+    try:
+        from calflops import calculate_flops
+        # 获取实际的 PromptIR 模型
+        model_for_flops = net.net if hasattr(net, 'net') else net
+        model_for_flops = model_for_flops.cuda()
+        flops_string, macs_string, params_string = calculate_flops(
+            model_for_flops, 
+            input_shape=(1, 3, 256, 256),
+            output_as_string=True,
+            print_results=False
+        )
+        print(f'Params: {params_string}')
+        print(f'FLOPs: {flops_string}')
+    except Exception as e:
+        print(f"calflops calculation skipped: {e}")
+    print("======================================\n")
 
     
     
@@ -647,21 +709,23 @@ if __name__ == '__main__':
         for name in derain_splits:
             print('Start testing {} rain streak removal with tiling...'.format(name))  # 开始测试特定数据集的雨条纹去除
             testopt.derain_path = os.path.join(derain_base_path,name)  # 拼接路径
-            derain_set = DerainDehazeDataset(testopt,addnoise=False,sigma=15)  # 创建去雨数据集
+            derain_set = DerainDehazeDataset(testopt,addnoise=False,sigma=15, load_gt=testopt.load_gt)  # 创建去雨数据集
             test_Derain_Dehaze_tile(net, derain_set, task="derain",
                                   tile_size=testopt.tile_size,
                                   tile_overlap=testopt.tile_overlap,
-                                  stitch_method=testopt.stitch_method)  # 执行去雨测试
+                                  stitch_method=testopt.stitch_method,
+                                  load_gt=testopt.load_gt)  # 执行去雨测试
     elif testopt.mode == 2:  # 去雾模式（SOTS）
         print('Start testing SOTS with tiling...')  # 开始测试SOTS
         derain_base_path = testopt.derain_path  # 去雨基础路径（复用）
         name = derain_splits[0]  # 使用第一个分割
         testopt.derain_path = os.path.join(derain_base_path,name)  # 拼接路径
-        derain_set = DerainDehazeDataset(testopt,addnoise=False,sigma=15)  # 创建数据集
+        derain_set = DerainDehazeDataset(testopt,addnoise=False,sigma=15, load_gt=testopt.load_gt)  # 创建数据集
         test_Derain_Dehaze_tile(net, derain_set, task="SOTS_outdoor",
                               tile_size=testopt.tile_size,
                               tile_overlap=testopt.tile_overlap,
-                              stitch_method=testopt.stitch_method)  # 执行SOTS户外测试
+                              stitch_method=testopt.stitch_method,
+                              load_gt=testopt.load_gt)  # 执行SOTS户外测试
     elif testopt.mode == 3:  # 全任务模式
         # 去噪测试
         for testset,name in zip(denoise_tests,denoise_splits) :
@@ -689,17 +753,19 @@ if __name__ == '__main__':
         for name in derain_splits:
             print('Start testing {} rain streak removal with tiling...'.format(name))  # 开始测试雨条纹去除
             testopt.derain_path = os.path.join(derain_base_path,name)  # 拼接路径
-            derain_set = DerainDehazeDataset(testopt,addnoise=False,sigma=15)  # 创建去雨数据集
+            derain_set = DerainDehazeDataset(testopt,addnoise=False,sigma=15, load_gt=testopt.load_gt)  # 创建去雨数据集
             test_Derain_Dehaze_tile(net, derain_set, task="derain",
                                   tile_size=testopt.tile_size,
                                   tile_overlap=testopt.tile_overlap,
-                                  stitch_method=testopt.stitch_method)  # 执行去雨测试
+                                  stitch_method=testopt.stitch_method,
+                                  load_gt=testopt.load_gt)  # 执行去雨测试
 
         print('Start testing SOTS with tiling...')  # 开始测试SOTS
         test_Derain_Dehaze_tile(net, derain_set, task="dehaze",
                               tile_size=testopt.tile_size,
                               tile_overlap=testopt.tile_overlap,
-                              stitch_method=testopt.stitch_method)  # 执行去雾测试
+                              stitch_method=testopt.stitch_method,
+                              load_gt=testopt.load_gt)  # 执行去雾测试
     # 在所有测试完成后尝试生成可视化
     try:
         from utils.simple_visualize import visualize_prototype_channels_cumulative, visualize_all_tasks_cumulative, visualize_derain_three_layers
