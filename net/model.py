@@ -278,7 +278,7 @@ class OverlapPatchEmbed(nn.Module):
 from .prototype_based_prompt import PrototypeBasedPrompt #更改
 
 class PromptGenBlock(nn.Module):
-    def __init__(self,prompt_dim=128,prompt_len=5,prompt_size = 96,lin_dim = 192):
+    def __init__(self,prompt_dim=128,prompt_len=5,prompt_size = 96,lin_dim = 192, in_channels=192):
         super(PromptGenBlock,self).__init__()
         # 从浅到深层（1 5 64 64 64） （1 5 128 32 32） （1 5 320 16 16）
         self.prompt_param = nn.Parameter(torch.rand(1,prompt_len,prompt_dim,prompt_size,prompt_size))
@@ -290,11 +290,27 @@ class PromptGenBlock(nn.Module):
         # 这避免了动态创建参数导致的参数顺序不一致问题
         # PrototypeBasedPrompt 内部直接使用固定常量 SIMILARITY_WEIGHT，确保模型结构固定
         self.prototype_prompt = PrototypeBasedPrompt(
-            num_prototypes=5, #改成15 
+            num_prototypes=5, #改成15
             spatial_hw=(prompt_size, prompt_size)  # 使用 prompt_size 确保参数总是初始化
         )
-        
 
+        # === 透射率细化模块（t_refine）===
+        # 输入：原始特征 x (B, C, H, W)，其中 C 是 in_channels
+        # 设计思路：
+        #   1. Conv2d(C→8, k=1)：可学习的通道选择 + 压缩——替代原来均等的 mean(dim=1)
+        #   2. Conv2d(8→8, k=3, p=1)：空间上下文聚合，3×3 邻域平滑
+        #   3. Conv2d(8→4, k=1) + Sigmoid：输出 [0,1] 范围的 4 通道透射率图（满足 heads=4 整除）
+        # 通道压缩路径：(B,C,H,W) → (B,8,H,W) → (B,8,H,W) → (B,4,H,W)
+        # 空间维度全程不变（H×W），conv k=1 和 k=3（padding=1）均保持尺寸
+        self.t_refine = nn.Sequential(
+            nn.Conv2d(in_channels, 8, kernel_size=1),
+            nn.GELU(),
+            nn.Conv2d(8, 8, kernel_size=3, padding=1),
+            nn.GELU(),
+            nn.Conv2d(8, 4, kernel_size=1),
+            nn.Sigmoid()
+        )
+        
     def forward(self, x):
         """
         参数:
@@ -302,14 +318,13 @@ class PromptGenBlock(nn.Module):
 
         返回:
             prompt: torch.Tensor, 生成的prompt
+            t_map: torch.Tensor, 透射率图 (B, 1, H, W)
         """
         B, C, H, W = x.shape
-        # 生成权重
-        emb = x.mean(dim=(-2,-1))  # 原始 embedding (B, C)
 
-        # 使用 prototype-based prompt 增强 embedding
+        # === 原有功能：channel-wise GAP → prototype matching → prompt weights → P={A,S} ===
+        emb = x.mean(dim=(-2,-1))  # (B, C)
         emb = self.prototype_prompt.apply_to_embedding(x, emb, return_similarity=False)
-
         prompt_weights = F.softmax(self.linear_layer(emb), dim=1)
 
         # 先加权求和，再上采样
@@ -317,12 +332,17 @@ class PromptGenBlock(nn.Module):
         # 使用内部固定的 self.prompt_param
         prompt = prompt_weights.unsqueeze(-1).unsqueeze(-1).unsqueeze(-1) * self.prompt_param.unsqueeze(0).repeat(B,1,1,1,1,1).squeeze(1)
         prompt = torch.sum(prompt, dim=1)
-        # 上采样到目标尺寸
+        # 上采样到目标尺寸 原始大小 96*96
         prompt = F.interpolate(prompt, (H, W), mode="bilinear")
         # conv细化
         prompt = self.conv3x3(prompt)
 
-        return prompt
+        # === 新增功能：pixel-wise 通道压缩 → t_map（透射率图）===
+        # 直接将特征 x 送入 t_refine，由可学习的 Conv2d(C→4) 完成通道压缩
+        # 替代原来不可学习的 x.mean(dim=1) 均等压缩
+        t_map = self.t_refine(x)  # (B, 4, H, W)，经细化后输出
+
+        return prompt, t_map
 
 
 
@@ -354,9 +374,9 @@ class PromptIR(nn.Module):
         
         if self.decoder:
             # PromptGenBlock 内部使用固定常量，确保模型结构固定
-            self.prompt1 = PromptGenBlock(prompt_dim=64,prompt_len=5,prompt_size = 64,lin_dim = 96)
-            self.prompt2 = PromptGenBlock(prompt_dim=128,prompt_len=5,prompt_size = 32,lin_dim = 192)
-            self.prompt3 = PromptGenBlock(prompt_dim=320,prompt_len=5,prompt_size = 16,lin_dim = 384)
+            self.prompt1 = PromptGenBlock(prompt_dim=64,prompt_len=5,prompt_size = 64,lin_dim = 96,in_channels=96)
+            self.prompt2 = PromptGenBlock(prompt_dim=128,prompt_len=5,prompt_size = 32,lin_dim = 192,in_channels=192)
+            self.prompt3 = PromptGenBlock(prompt_dim=320,prompt_len=5,prompt_size = 16,lin_dim = 384,in_channels=384)
         
         
         self.chnl_reduce1 = nn.Conv2d(64,64,kernel_size=1,bias=bias)
@@ -383,8 +403,8 @@ class PromptIR(nn.Module):
         
         self.up4_3 = Upsample(int(dim*2**2)) ## From Level 4 to Level 3
         self.reduce_chan_level3 = nn.Conv2d(int(dim*2**1)+192, int(dim*2**2), kernel_size=1, bias=bias)
-        self.noise_level3 = TransformerBlock(dim=int(dim*2**2) + 512, num_heads=heads[2], ffn_expansion_factor=ffn_expansion_factor, bias=bias, LayerNorm_type=LayerNorm_type)
-        self.reduce_noise_level3 = nn.Conv2d(int(dim*2**2)+512,int(dim*2**2),kernel_size=1,bias=bias)
+        self.noise_level3 = TransformerBlock(dim=int(dim*2**2) + 512 + 4, num_heads=heads[2], ffn_expansion_factor=ffn_expansion_factor, bias=bias, LayerNorm_type=LayerNorm_type)
+        self.reduce_noise_level3 = nn.Conv2d(int(dim*2**2)+512+4,int(dim*2**2),kernel_size=1,bias=bias)
 
 
         self.decoder_level3 = nn.Sequential(*[MambaBlock(dim=int(dim*2**2), num_heads=heads[2], ffn_expansion_factor=ffn_expansion_factor, bias=bias, LayerNorm_type=LayerNorm_type) for i in range(num_blocks[2])])
@@ -392,16 +412,17 @@ class PromptIR(nn.Module):
 
         self.up3_2 = Upsample(int(dim*2**2)) ## From Level 3 to Level 2
         self.reduce_chan_level2 = nn.Conv2d(int(dim*2**2), int(dim*2**1), kernel_size=1, bias=bias)
-        self.noise_level2 = TransformerBlock(dim=int(dim*2**1) + 224, num_heads=heads[2], ffn_expansion_factor=ffn_expansion_factor, bias=bias, LayerNorm_type=LayerNorm_type)
-        self.reduce_noise_level2 = nn.Conv2d(int(dim*2**1)+224,int(dim*2**2),kernel_size=1,bias=bias)
+        self.noise_level2 = TransformerBlock(dim=int(dim*2**1) + 224 + 4, num_heads=heads[2], ffn_expansion_factor=ffn_expansion_factor, bias=bias, LayerNorm_type=LayerNorm_type)
+        self.reduce_noise_level2 = nn.Conv2d(int(dim*2**1)+224+4,int(dim*2**2),kernel_size=1,bias=bias)
+        # （每层独立使用本层 t_map，不再需要跨层 t_refine2）
 
 
         self.decoder_level2 = nn.Sequential(*[MambaBlock(dim=int(dim*2**1), num_heads=heads[1], ffn_expansion_factor=ffn_expansion_factor, bias=bias, LayerNorm_type=LayerNorm_type) for i in range(num_blocks[1])])
         
         self.up2_1 = Upsample(int(dim*2**1))  ## From Level 2 to Level 1  (NO 1x1 conv to reduce channels)
 
-        self.noise_level1 = TransformerBlock(dim=int(dim*2**1)+64, num_heads=heads[2], ffn_expansion_factor=ffn_expansion_factor, bias=bias, LayerNorm_type=LayerNorm_type)
-        self.reduce_noise_level1 = nn.Conv2d(int(dim*2**1)+64,int(dim*2**1),kernel_size=1,bias=bias)
+        self.noise_level1 = TransformerBlock(dim=int(dim*2**1)+64+4, num_heads=heads[2], ffn_expansion_factor=ffn_expansion_factor, bias=bias, LayerNorm_type=LayerNorm_type)
+        self.reduce_noise_level1 = nn.Conv2d(int(dim*2**1)+64+4,int(dim*2**1),kernel_size=1,bias=bias)
 
 
         self.decoder_level1 = nn.Sequential(*[MambaBlock(dim=int(dim*2**1), num_heads=heads[0], ffn_expansion_factor=ffn_expansion_factor, bias=bias, LayerNorm_type=LayerNorm_type) for i in range(num_blocks[0])])
@@ -435,11 +456,10 @@ class PromptIR(nn.Module):
         inp_enc_level4 = self.down3_4(out_enc_level3)        
         latent = self.latent(inp_enc_level4)
         if self.decoder:
-            # 输入当前层特征，PGM模块加权求和算得prompt
-            dec3_param = self.prompt3(latent)
-            # 拼接F和P
-            latent = torch.cat([latent, dec3_param], 1)
-            # 过一个Transformer block
+            dec3_param, t3_map = self.prompt3(latent)
+            # t3_map 上采样到 latent 空间分辨率后拼接（每层独立使用本层 t_map）
+            t3_map_up = F.interpolate(t3_map, size=latent.shape[-2:], mode="bilinear", align_corners=False)
+            latent = torch.cat([latent, dec3_param, t3_map_up], 1)
             latent = self.noise_level3(latent)
             # 作Conv得到Prompt block的输出
             latent = self.reduce_noise_level3(latent)
@@ -451,8 +471,11 @@ class PromptIR(nn.Module):
 
         out_dec_level3 = self.decoder_level3(inp_dec_level3)
         if self.decoder:
-            dec2_param = self.prompt2(out_dec_level3)
-            out_dec_level3 = torch.cat([out_dec_level3, dec2_param], 1)
+            dec2_param, t2_map = self.prompt2(out_dec_level3)
+            # === AS-update：拼接 t_map（每层独立使用本层 t_map）===
+            # t2_map 上采样到 level 2 空间分辨率后拼接
+            t2_map_up = F.interpolate(t2_map, size=out_dec_level3.shape[-2:], mode="bilinear", align_corners=False)
+            out_dec_level3 = torch.cat([out_dec_level3, dec2_param, t2_map_up], 1)
             out_dec_level3 = self.noise_level2(out_dec_level3)
             out_dec_level3 = self.reduce_noise_level2(out_dec_level3)
 
@@ -462,8 +485,11 @@ class PromptIR(nn.Module):
 
         out_dec_level2 = self.decoder_level2(inp_dec_level2)
         if self.decoder:
-            dec1_param = self.prompt1(out_dec_level2)
-            out_dec_level2 = torch.cat([out_dec_level2, dec1_param], 1)
+            dec1_param, t1_map = self.prompt1(out_dec_level2)
+            # === AS-update：拼接 t_map（每层独立使用本层 t_map）===
+            # t1_map 上采样到 level 1 空间分辨率后拼接
+            t1_map_up = F.interpolate(t1_map, size=out_dec_level2.shape[-2:], mode="bilinear", align_corners=False)
+            out_dec_level2 = torch.cat([out_dec_level2, dec1_param, t1_map_up], 1)
             out_dec_level2 = self.noise_level1(out_dec_level2)
             out_dec_level2 = self.reduce_noise_level1(out_dec_level2)
         

@@ -1,0 +1,29 @@
+步骤 1：更新状态系数 \mathbf{w}（退化诊断）
+固定当前估计的 \operatorname{x}^{\left(k\right)} 和 \operatorname{P}^{\left(k\right)}，关于 w 的子问题为：
+wk1=arg⁡min⁡w  α∥Pk-iwiDi∥2+β∥w-s∥2.
+将字典 \left\{\operatorname{D}^{\left(i\right)}\right\} 的各基排列成矩阵 D（每一列为一个基），并将 \operatorname{P}^{\left(k\right)} 和 w 向量化，则第一项写为 \alpha\parallel\operatorname{P}^{\left(k\right)}-Dw\parallel^2。目标函数对 w 求导并令导数为零：
+\frac{\partial}{\partialw}\left(\alpha\parallelP-Dw\parallel^2+\beta\parallelw-s\parallel^2\right)=-2\alpha\operatorname{D}^\top(P-Dw)+2\beta(w-s)=0.
+(\alpha\operatorname{D}^\topD+\betaI)w=\alpha\operatorname{D}^\topP+\betas.
+假设字典的基是正交的，即 \operatorname{D}^\topD=I，则上式简化为：
+(\alphaI+\betaI)w=\alpha\operatorname{D}^\topP+\betas\Longrightarroww=\frac{\alpha}{\alpha+\beta}\operatorname{D}^\topP+\frac{\beta}{\alpha+\beta}s.
+记最小二乘解 \operatorname{w}_{\mathrm{ls}}=\operatorname{D}^\topP（在正交基下），则：wk1=αα+βwls+βα+βs.
+在迭代初期，\operatorname{P}^{\left(k\right)} 的估计尚不准确，导致 \operatorname{w}_{\mathrm{ls}} 不可靠。相比之下，s 直接由当前输入特征计算，能更稳定地反映退化类型。因此，我们将重构任务完全转移到下一步（步骤 2），在此令 \alpha\rightarrow0，于是：wk1=s.
+相似度向量 s 通过计算特征图 F 与可学习原型 \Pi 的余弦相似度获得，并融合全局平均池化以增强强度感知。这样，步骤 1 仅利用输入特征诊断退化类型，输出系数 w 供后续合成物理地图使用。
+步骤 2：更新物理变量 \mathbf{P}（物理地图合成）
+在联合优化目标中，与 \mathbf{P} 相关的项为：
+{\min\funcapply}\below\mathbf{P}\mathrm{\;\hairsp}\frac{1}{2}\parallel\mathbf{y}-\mathcal{F}(\mathbf{x}^{\left(k\right)},\mathbf{P})\parallel^2+\alpha\parallel\mathbf{P}-\mathbf{B}\parallel^2,
+
+其中 \mathbf{B}=iwik1Di 是由步骤 1 得到的系数与字典组合而成的初始物理变量。该问题耦合了保真项和正则项，直接求解复杂。我们采用 局部梯度下降 策略：从 \mathbf{B} 出发，对保真项做一步梯度下降，同时保持正则项在初始点处的惩罚（相当于将 \mathbf{P} 约束在 \mathbf{B} 附近）。具体地，令 Pk1=B+ΔP，其中 \Delta\mathbf{P} 由保真项的负梯度方向决定：
+\Delta\mathbf{P}=-\eta\mathrm{\;\hairsp}\nabla_\mathbf{P}{\frac{1}{2}\parallel\mathbf{y}-\mathcal{F}(\mathbf{x}^{\left(k\right)},\mathbf{P})\parallel^2\mid}_{\mathbf{P}=\mathbf{B}}
+计算该梯度。记残差 \mathbf{r}(\mathbf{B})=\mathbf{y}-\mathcal{F}(\mathbf{x}^{\left(k\right)},\mathbf{B})，则\ \nabla_\mathbf{P}\frac{1}{2}\parallel\mathbf{r}(\mathbf{P})\parallel^2=-\mathbf{J}_\mathcal{F}(\mathbf{B})^\top\mathbf{r}(\mathbf{B}),
+其中 \mathbf{J}_\mathcal{F}(\mathbf{B}) 是 \mathcal{F} 关于 \mathbf{P} 在 \mathbf{B} 处的雅可比矩阵。因此， Pk1=B+η JF(B)⊤r(B).
+该更新量具有明确的物理意义：它沿着使保真项下降最快的方向修正 \mathbf{B}，步长 \eta>0 控制修正幅度。
+步骤 3：更新干净图像 \mathbf{x}（条件近端反演）
+固定上一步得到的物理变量 Pk1（包含透射率 \mathbf{t}、大气光 \mathbf{A}、雨纹 \mathbf{S}），目标是优化干净图像 \mathbf{x}，对应的子问题为：
+{\min\funcapply}\below\mathbf{x}\mathrm{\;\hairsp}\frac{1}{2}\parallel\mathbf{y}-\mathcal{F}(\mathbf{x},\mathbf{P})\parallel^2+\lambda\Phi(\mathbf{x}),
+
+其中第一项是保真项，要求恢复的 \mathbf{x} 经退化模型后与观测 \mathbf{y} 一致；第二项是图像先验项，刻画自然图像的统计规律（如平滑、稀疏梯度等）。直接联合优化这两项很困难，因为先验项往往不可导或难以显式表达。
+我们采用 近端梯度下降 来求解。该方法将一次迭代拆分为两步：第一步，固定先验项，仅对保真项做一步普通梯度下降。以当前估计 \mathbf{x}^{\left(k\right)}（初始时可用退化图像 \mathbf{y}）为起点，计算保真项的梯度，并沿负梯度方向走一小步，得到中间结果 \mathbf{x}_{\mathrm{mid}}=\mathbf{x}^{\left(k\right)}-\eta\nabla f(\mathbf{x}^{\left(k\right)})，其中 \eta 为步长。这一步使 \mathbf{x} 更贴近观测数据。第二步，对 \mathbf{x}_{\mathrm{mid}} 施加近端算子 {\operatorname{prox}\funcapply}_{\lambda\Phi}(\cdot)，相当于一个去噪或平滑操作，迫使结果满足图像先验。两步合起来即为一次近端梯度迭代：
+xk1=prox⁡λΦ(xk-η∇f(xk)).
+
+在实际网络中，我们并不显式地执行多次迭代，而是用一个 Mamba 块 来模拟上述过程。Mamba 的选择性状态空间模型能够根据输入自适应地调整状态转移：一方面，它可以实现保真项梯度中的空间变步长（由透射率 \mathbf{t} 调制）；另一方面，其全局递归机制天然地实现了非局部先验，相当于近端算子。因此，单个 Mamba 块可以视为一次近端梯度迭代。堆叠多个 Mamba 块，就相当于执行多次迭代，逐步逼近子问题的最优解。最终，Mamba 块输出更新后的干净图像 xk1，完成步骤3的优化。

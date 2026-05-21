@@ -1,0 +1,250 @@
+# 0509 改动记录
+
+## 2026-05-09 (A) — 新增 t-map 透射率提取模块（初版）
+
+### 背景
+
+在 ADMM 驱动的三层 decoder 框架中，退化模型为：
+
+$$y = t \odot x + (1 - t) \odot A + S$$
+
+其中 $t$（透射率）反映场景深度信息——近处物体 $t$ 大，远处物体 $t$ 小。在退化模型中，$t$ 不应作为可学习变量参与 ADMM 更新（否则破坏凸性），而应从输入特征中**提取**作为固定值。
+
+### 改动内容
+
+#### 文件：`net/model.py`
+
+**1. `PromptGenBlock` 新增 `t_refine` 模块**
+
+在 `PromptGenBlock.__init__` 中新增透射率细化模块，接收 `in_channels` 参数，设计思路如下：
+
+```python
+self.t_refine = nn.Sequential(
+    nn.Conv2d(in_channels, 8, kernel_size=1),   # C→8：可学习的通道选择 + 压缩
+    nn.GELU(),
+    nn.Conv2d(8, 8, kernel_size=3, padding=1),  # 8→8：空间上下文聚合（3×3 邻域）
+    nn.GELU(),
+    nn.Conv2d(8, 4, kernel_size=1),             # 8→4：输出 4 通道透射率图（满足 Transformer heads=4 整除）
+    nn.Sigmoid()
+)
+```
+
+维度路径：`(B, C, H, W)` → `(B, 8, H, W)` → `(B, 8, H, W)` → `(B, 4, H, W)`，H×W 全程不变。
+
+**设计理由：**
+- 原来 `x.mean(dim=1)` 是不可学习的均等压缩，隐含所有通道贡献相同的假设
+- 新设计用 `Conv2d(C→8, k=1)` 替代：网络自己学习哪些通道对透射率贡献大
+- `Conv2d(8→8, k=3, p=1)` 在空间上做 3×3 邻域聚合，让 t 值具有局部平滑性
+- `Conv2d(8→4, k=1) + Sigmoid` 将输出映射到 [0,1] 范围的 4 通道透射率图（4 通道为适配 Transformer heads=4 整除）
+
+**2. `PromptGenBlock.forward` 返回值从 1 个扩展为 2 个**
+
+原返回值：`(prompt,)`
+新返回值：`(prompt, t_map)`
+
+内部实现：
+
+```python
+# === 原有功能：channel-wise GAP → prototype matching → prompt weights → P={A,S} ===
+emb = x.mean(dim=(-2,-1))  # (B, C) → prototype → prompt_weights
+prompt = ... (原有逻辑)
+
+# === 新增功能：可学习通道压缩 → t_map ===
+# 直接将特征 x 送入 t_refine，由可学习的 Conv2d(C→4) 完成通道压缩
+# 替代原来不可学习的 x.mean(dim=1) 均等压缩
+t_map = self.t_refine(x)  # (B, 4, H, W)
+
+return prompt, t_map
+```
+
+**3. `PromptIR.forward` 中接收 `t_map`**
+
+三处调用 `PromptGenBlock` 的位置均改为接收两个返回值：
+
+```python
+dec3_param, t3_map = self.prompt3(latent)    # Level 3
+dec2_param, t2_map = self.prompt2(out_dec_level3)  # Level 2
+dec1_param, t1_map = self.prompt1(out_dec_level2)  # Level 1
+```
+
+注意：当前实现中 `t3_map`、`t2_map`、`t1_map` 已从各层特征中提取，但**尚未传入 TransformerBlock 使用**。下一步计划：在 Step 2（TransformerBlock 的 `(A,S)`-update）中，让 TransformerBlock 接收 `t_map` 并在注意力计算中加入物理约束。
+
+### 改动对照表
+
+| 位置 | 改动前 | 改动后 |
+|------|--------|--------|
+| `PromptGenBlock.__init__` | 无 t_refine | 新增 `t_refine(C→8→8→1)`，新增 `in_channels` 参数 |
+| `PromptGenBlock.forward` | `return prompt` + `t_raw = mean(dim=1)` | `return prompt, t_map`，直接 `t_refine(x)` |
+| `prompt3/2/1` 调用处 | `decX_param = self.promptX(...)` | `decX_param, tX_map = self.promptX(...)`，传入 `in_channels` |
+| `PromptIR.__init__` | prompt 实例化无 `in_channels` | 传入 `in_channels=384/192/96` |
+
+### 待办
+
+- [ ] 在 `TransformerBlock`（Step 2 / noise_level3/2/1）中接入 `t_map`，在 `(A,S)`-update 中使用 $a_j = 1 - t_j$ 调制空间退化管理
+- [ ] 验证 t_map 的数值分布是否符合预期（近处值大、远处值小）
+
+---
+
+## 2026-05-09 (B) — t_map 每层独立设计（修复跨层依赖）（Step 1a & 1b）
+
+### 数据流的正确理解
+
+GAP 和 Prototype 比较是**两路并行**的，不是串行增强：
+
+```
+decoder 特征 x (B, C, H, W)
+    │
+    ├──→ GAP → emb_raw = x.mean(dim=(-2,-1))  ────────────────────────┐
+    │                                                             (作为 w^k 的近似，进入 w-update)
+    └──→ Prototype 相似度 → SIM_WEIGHT × channel_weights  ─────────────┤
+                                                                    (作为 z - w^k 的近端偏差量)
+    │
+    └──→ 两者相加：emb = emb_raw + SIM_WEIGHT × channel_weights  ──┐
+                                                                     ├──→ Linear → Softmax → prompt_weights (= w^{k+1})
+```
+
+### Step 1a — $z$ 的近端更新
+
+$$z^{k+1} = \operatorname{prox}_{\beta/\rho_3}(w^k - \mu_3^k)$$
+
+| ADMM 变量 | 代码对应 | 说明 |
+|-----------|----------|------|
+| $w^k$（近端参照） | `emb_raw = x.mean(dim=(-2,-1))` | GAP 提取的原始通道统计量，作为当前隐变量的近似 |
+| $z^{k+1} - w^k$（近端偏差） | `SIM_WEIGHT × channel_weights` | Prototype 相似度增强量，即 $z$ 与 $w$ 的偏差 |
+
+`SIM_WEIGHT × channel_weights` 就是 $z^{k+1} - w^k$，它度量当前特征与原型退化模式之间的偏差——**近端算子将这个偏差加回到 $w^k$ 上**，得到 $z^{k+1}$。
+
+### Step 1b — $w$ 的二次型闭式解
+
+$$w^{k+1} = \frac{2\beta\,s + \rho_3(z^k + \mu_3^k)}{2\beta + \rho_3}$$
+
+代入 $z^k = w^{k-1} + \text{SIM\_WEIGHT} \times \text{channel\_weights}$：
+
+$$w^{k+1} = \frac{2\beta\,s + \rho_3(w^{k-1} + \mu_3^k + \text{SIM\_WEIGHT} \times \text{channel\_weights})}{2\beta + \rho_3}$$
+
+| ADMM 变量 | 代码对应 | 说明 |
+|-----------|----------|------|
+| $w^{k-1}$（时序参照） | `emb_raw` | GAP 作为隐变量的时序参照 |
+| $s$（相似度信号） | `channel_weights`（归一化前） | 与原型的匹配强度 |
+| $\rho_3(\cdot)$ 的融合效果 | `self.linear_layer` | 线性融合器，权重学习 $2\beta$ 和 $\rho_3$ 的最优比例 |
+| Softmax | 归一化项 | 隐式完成分母 $2\beta + \rho_3$ 的归一化 |
+
+> **线性层作为数据驱动的闭式解近似器：** 训练过程中，Linear 层的权重和偏置通过反向传播自动学习到 $s$ 与 $z$ 的最优融合比例，等效于在不断迭代中自适应调整 $\beta$ 和 $\rho_3$ 的值。这比直接用解析闭式公式更灵活，因为网络自己决定两个信号应该以何种比例融合。
+
+### 代码对应关系
+
+```python
+# Step 1a: z-update（近端算子）——PrototypeBasedPrompt
+# 近端偏差 = SIM_WEIGHT × channel_weights
+#   channel_weights = prototype 与 feature_map 的余弦相似度（沿 prototype 维度取均值）
+# 近端更新结果 = emb_raw + 近端偏差
+# 对应 prox_{β/ρ₃}(w^k - μ₃^k)
+
+# Step 1b: w-update（二次型闭式解）——self.linear_layer + F.softmax
+# Linear(emb) + bias   ←  融合了 2β·s 和 ρ₃(z+μ₃) 两路信号
+# F.softmax(..., dim=1)  ←  隐式完成 (2β + ρ₃) 的归一化
+# 对应 w^{k+1} = (2β·s + ρ₃(z+μ₃)) / (2β + ρ₃)
+```
+
+---
+
+## 2026-05-09 (B) — t_map 每层独立设计（修复跨层依赖）（续）
+
+### 整体 ADMM 框架在 PromptGenBlock + TransformerBlock 中的分工
+
+| ADMM 步骤 | 更新内容 | 网络模块 | 代码位置 |
+|-----------|----------|----------|----------|
+| Step 1a | $z$ 近端更新 | PrototypeBasedPrompt | model.py:309 (`apply_to_embedding`) |
+| Step 1b | $w$ 二次型闭式解 | Linear + Softmax | model.py:310 (`linear_layer`) |
+| Step 1c | $v$ 近端更新 + $P$ 合成 | `prompt_weights × prompt_param` | model.py:315 |
+| Step 1d | prior 细化 | conv3x3 | model.py:320 |
+| Step 2 | $(A,S)$-update | TransformerBlock + t_map 拼接 | model.py:475, 489 |
+
+---
+
+### Step 1c — $v$ 的近端更新
+
+$$v^{k+1} = \operatorname{prox}_{\alpha/\rho_2\,\|\cdot\|_p^p}\left(P^{k+1} - \sum_i w_i^{k+1} D_i + \mu_2^k\right)$$
+
+**代码对应：`prompt_weights × prompt_param`（model.py:315）**
+
+| ADMM 变量 | 代码对应 | 说明 |
+|-----------|----------|------|
+| $w_i^{k+1}$（字典权重） | `prompt_weights` | Linear+Softmax 输出，控制各原型的激活强度 |
+| $D_i$（字典基） | `prompt_param` | 可学习的退化模式原型 (1, num_prompts, dim, H, W) |
+| $\sum_i w_i^{k+1} D_i$ | `prompt_weights × prompt_param`（加权求和） | 即 $P^{k+1}$ 的近似（空间分布的 $A$ 和 $S$） |
+| 近端算子 $\operatorname{prox}_{\alpha/\rho_2}$ | 可学习原型 $D_i$ 的自适应组合 | $P$ 与 $\sum_i w_i D_i$ 的偏差被投影到由原型张成的可行退化模式空间 |
+
+> **关键：** 近端算子的作用是将"退化参照"（$P$）投影到"正则化可行集"（由原型 $D_i$ 张成的空间）。`prompt_param` 作为可学习基，隐式定义了可行退化模式流形；`prompt_weights` 的加权组合即为该流形上的投影。
+
+---
+
+### Step 1d — prior $\tilde{\mathbf{b}}^k$ 的细化
+
+$$\tilde{\mathbf{b}}^k = \hat{\mathbf{b}}^k - v^k + \mu_2^k$$
+
+**代码对应：`conv3x3`（model.py:320）**
+
+`conv3x3` 对加权求和后的 $P$ 做空间细化，其效果等价于：从字典重建 $\hat{P}^k = \sum_i w_i D_i$ 中提取 $(A,S)$ 分量后，加上近端偏差 $(-v^k + \mu_2^k)$ 的残差修正——即对 $\tilde{\mathbf{b}}^k$ 的空间精化。
+
+---
+
+### Step 2 — $(A,S)$-update（物理地图的逐像素闭式更新）
+
+$$\mathbf{b}^{k+1} = \left(\frac{1}{\sigma^2}H^\top H + \rho_2 I\right)^{-1}\left(\frac{1}{\sigma^2}H^\top r^k + \rho_2\,\tilde{\mathbf{b}}^k\right)$$
+
+**代码对应：`noise_level2` / `noise_level1`（TransformerBlock）**
+
+#### 各层变量的代码对应
+
+| ADMM 变量 | 代码对应 | 说明 |
+|-----------|----------|------|
+| $t_j^k$（透射率） | `t3_map`（Level 3 PromptGenBlock 输出）经上采样至 level 2/1 | 各像素的透射率，$a_j = 1 - t_j$ 调制 $A$ 的影响权重 |
+| $u_j^{k+1}$（当前恢复特征） | `out_dec_level3` / `out_dec_level2`（decoder 特征） | 作为退化模型 $y = t·u + (1-t)·A + S$ 中的干净参考 |
+| $r_j^k = y - t_j^k \odot u_j^{k+1}$ | encoder skip link 特征（`out_enc_level3` / `out_enc_level2`） | 视为"参考降质特征"，作为退化残差的目标 |
+| $\tilde{A}_j^k, \tilde{S}_j^k$（prior） | `conv3x3` 细化后的 prompt（prior） | 作为 $(A,S)$ 更新的近端参照 |
+| $H = [(1-t^k)\odot I, I]$ | 由 t_map 引导的 channel 调制（Transformer QKV 计算中隐式使用） | 透射率权重在注意力计算中调制 $A$ 与 $S$ 的相对贡献 |
+| 联合求解器 | Transformer 自注意力（channel 维拼接后） | 自注意力在空间上联合建模 $A$ 与 $S$ 的交互，隐式求解逐像素 $2\times2$ 线性系统 |
+
+#### 数据流（以 Level 2 为例）
+
+```
+prompt2.forward(x=out_dec_level3)
+    │
+    ├──→ emb (GAP) ──→ prototype 相似度 ──→ z-update
+    ├──→ emb ──────────→ Linear+Softmax ──→ prompt_weights (w-update)
+    ├──→ prompt_weights × prompt_param ──→ 加权求和 ──→ conv3x3 ──→ prior (tilde_b)
+    └──→ t2_map ──→ 上采样后输出
+
+noise_level2.forward
+    输入: out_dec_level3(B,256ch) + dec2_param(B,128ch) + t2_map_up(B,4ch)
+    │
+    ├──→ Transformer 自注意力：QKV 计算中隐式使用 t_map (a_j = 1 - t_j) 调制
+    │    → 在空间上联合求解 (A,S)-update 的逐像素 2×2 线性系统
+    └──→ 输出: 经过物理地图调制的降质特征 F_m
+```
+
+#### t_map 的传递路径（每层独立）
+
+```
+Level 3: prompt3(latent) → t3_map → 上采样到 latent 空间 → 拼入 noise_level3
+Level 2: prompt2(out_dec_level3) → t2_map → 上采样到 level2 空间 → 拼入 noise_level2
+Level 1: prompt1(out_dec_level2) → t1_map → 上采样到 level1 空间 → 拼入 noise_level1
+```
+
+> 每层 decoder 使用**本层 PromptGenBlock 独立计算**的 t_map，没有跨层依赖。
+
+---
+
+### 代码改动对照表
+
+| 位置 | 改动前 | 改动后 |
+|------|--------|--------|
+| `PromptGenBlock.__init__` | 无 `t_refine` | 新增 `t_refine(C→8→8→4)`，`in_channels` 参数，输出 4 通道 |
+| `PromptGenBlock.forward` | `return prompt` + `t_raw = mean(dim=1)` | `return prompt, t_map`（4通道），直接 `t_refine(x)` |
+| `PromptIR.__init__` (level 3) | `noise_level3` dim=`dim*4+512+1`，`reduce_noise_level3` dim=`dim*4+512+1` | 两处均 `+4`（拼接 t3_map 4通道） |
+| `PromptIR.__init__` (level 2) | `noise_level2` dim=`...+224+1`，`reduce_noise_level2` dim=`...+224+1` | 两处均 `+4`（拼接 t2_map 4通道） |
+| `PromptIR.__init__` (level 1) | `noise_level1` dim=`...+64+1`，`reduce_noise_level1` dim=`...+64+1` | 两处均 `+4`（拼接 t1_map 4通道） |
+| `PromptIR.forward` (level 3) | `torch.cat([..., t3_map_up(1ch)], 1)` | `torch.cat([..., t3_map_up(4ch)], 1)` |
+| `PromptIR.forward` (level 2) | `torch.cat([..., t2_map_up(1ch)], 1)` | `torch.cat([..., t2_map_up(4ch)], 1)` |
+| `PromptIR.forward` (level 1) | `torch.cat([..., t1_map_up(1ch)], 1)` | `torch.cat([..., t1_map_up(4ch)], 1)` |
