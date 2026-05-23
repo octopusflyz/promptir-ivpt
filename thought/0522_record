@@ -1,0 +1,84 @@
+# 0522 改动记录 — t_map 注入方式优化（残差加法）
+
+## 2026-05-22 — t_map 由 concat 改为残差加法
+
+### 背景
+
+之前 t_map 以拼接方式注入 `noise_level`，导致 `TransformerBlock` 的 QKV 维度从 704→708，Attention 权重被迫重新训练，且 t_map 的 4 通道在 qkv 投影中与原始特征混合，造成干扰。
+
+### 核心改动
+
+#### 1. t_refine 架构升级
+
+```python
+# 改动前：C→8→4 bottleneck，输出 4 通道（为凑 heads=4 整除）
+self.t_refine = nn.Sequential(
+    nn.Conv2d(in_channels, 8, kernel_size=1),
+    nn.GELU(),
+    nn.Conv2d(8, 8, kernel_size=3, padding=1),
+    nn.GELU(),
+    nn.Conv2d(8, 4, kernel_size=1),
+    nn.Sigmoid()
+)
+
+# 改动后：DW-Conv(k=3,p=1) → GELU → PW-Conv(k=1) → Sigmoid
+# 输出和 latent 同维度，MobileNet 风格的 inverted residual 变体
+self.t_refine = nn.Sequential(
+    nn.Conv2d(in_channels, in_channels, kernel_size=3, padding=1, groups=in_channels),
+    nn.GELU(),
+    nn.Conv2d(in_channels, in_channels, kernel_size=1),
+    nn.Sigmoid()
+)
+# 残差注入系数，可训练，方便后续调整
+self.alpha = nn.Parameter(torch.tensor(0.1))
+```
+
+#### 2. forward 注入方式
+
+```python
+# 改动前：拼接（维度变化，污染 Attention QKV）
+t3_map_up = F.interpolate(t3_map, size=latent.shape[-2:], mode="bilinear", align_corners=False)
+latent = torch.cat([latent, dec3_param, t3_map_up], 1)  # 192→196
+
+# 改动后：残差加法（维度不变，干净注入）
+# alpha 在 PromptGenBlock 内部乘入，forward 中直接相加
+latent = latent + t3_map  # t3_map 已含 alpha，192 通道保持不变
+latent = torch.cat([latent, dec3_param], 1)  # 192→704
+```
+
+#### 3. noise_level 维度恢复
+
+| 位置 | 改动前 | 改动后 |
+|------|--------|--------|
+| noise_level3 dim | 192+512+4=708 | 192+512=704 |
+| noise_level2 dim | 96+224+4=324 | 96+224=320 |
+| noise_level1 dim | 96+64+4=164 | 96+64=160 |
+
+### 改动对比
+
+| | 改动前（concat） | 改动后（残差加法） |
+|---|---|---|
+| 注入方式 | `torch.cat` | `+` |
+| 维度变化 | 增加 4 通道 | 不变 |
+| Attention 影响 | QKV 被 t_map 污染 | QKV 完全不受影响 |
+| t_map 维度 | 4 通道 | 和 latent 同维度 |
+| 注入系数 | 无 | α=0.1 |
+| t_refine 结构 | C→8→4 bottleneck | DW-Conv + PW-Conv（同维） |
+| 物理意义 | 特征拼接 | 传输扰动残差 |
+
+### 改动后数据流
+
+```
+Level 3: latent (192ch)
+    → t3_map = t_refine(latent) (192ch)
+    → latent = latent + 0.1 * t3_map  (192ch) ← 残差加法，维度不变
+    → cat(latent, dec3_param) (704ch) ← 和原来一样
+    → noise_level3 (Transformer) → reduce → Mamba3
+```
+
+### 待验证
+
+- [ ] alpha 初始值 0.1 是否合适（可尝试 0.05 或 0.2）
+- [ ] alpha 是否会自然衰减到接近 0（网络倾向于忽略 t_map）
+- [ ] t_map 训练后是否真的学到了有意义的传输模式
+- [ ] 与无 t_map baseline 的 PSNR 对比

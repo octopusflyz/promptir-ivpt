@@ -248,3 +248,12 @@ Level 1: prompt1(out_dec_level2) → t1_map → 上采样到 level1 空间 → �
 | `PromptIR.forward` (level 3) | `torch.cat([..., t3_map_up(1ch)], 1)` | `torch.cat([..., t3_map_up(4ch)], 1)` |
 | `PromptIR.forward` (level 2) | `torch.cat([..., t2_map_up(1ch)], 1)` | `torch.cat([..., t2_map_up(4ch)], 1)` |
 | `PromptIR.forward` (level 1) | `torch.cat([..., t1_map_up(1ch)], 1)` | `torch.cat([..., t1_map_up(4ch)], 1)` |
+
+
+---
+
+> **后续更新（2026-05-22）：** 0522 对 t_map 注入方式做了重大修改：
+> - **t_refine 架构**：从 `C→8→4` bottleneck 改为 `DW-Conv(k=3) → GELU → PW-Conv(k=1) → Sigmoid`，输出和 latent 同维度
+> - **注入方式**：从 concat 改为残差加法 `latent = latent + 0.1 * t_map`
+> - **noise_level 维度**：恢复为原始（去掉 +4）
+> - 详见 `thought/0522_record`
