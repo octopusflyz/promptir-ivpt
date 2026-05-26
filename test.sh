@@ -22,10 +22,10 @@
 #  --ckpt_name "all3_1v1_dot.ckpt" \
 #  --output_path "output/all3_rec/L_1v1_dot/" 
 
- CUDA_VISIBLE_DEVICES=5 python test.py \
+ CUDA_VISIBLE_DEVICES=1 python test.py \
  --mode 3 \
  --denoise_path "/mnt/netdisk2/zhangyf/datasets/Denoise/test/BSD68/" \
  --derain_path "/mnt/netdisk2/zhangyf/datasets/" \
  --dehaze_path "/mnt/netdisk2/zhangyf/datasets/SOTS/outdoor/" \
- --ckpt_name "t-estimate.ckpt" \
- --output_path "output/add_t_estimate_119/" 
+ --ckpt_name "t-residual-50.ckpt" \
+ --output_path "output/res_t_estimate_50/" 
