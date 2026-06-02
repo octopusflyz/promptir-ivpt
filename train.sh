@@ -7,7 +7,8 @@ CUDA_VISIBLE_DEVICES="7,5,6,4" python train.py \
  --ckpt_dir "train_ckpt/tmap_res_5proto_all3_cos_1/"\
  --resume_from_checkpoint "train_ckpt/tmap_res_5proto_all3_cos_1/"\
  --batch_size 4 \
- --num_gpus 4
+ --num_gpus 4 \
+ --epochs 150
 
  
 # CUDA_VISIBLE_DEVICES="0,1,2,3" python train.py \

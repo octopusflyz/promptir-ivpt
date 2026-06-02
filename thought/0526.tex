@@ -1,0 +1,97 @@
+\documentclass{article}
+\usepackage{amsmath, amssymb}
+\newcommand{\prox}{\operatorname{prox}}
+\newcommand{\EE}{\mathcal{E}}
+
+\begin{document}
+
+\section*{ADMM 各变量子问题及闭式解}
+
+\subsection*{1. 更新辅助变量 \(z\)（约束 \(z = w\)）}
+子问题：
+\[
+\min_{z} \; \beta \|z - s\|_p^p + \frac{\rho_3}{2} \|z - w + \mu_3\|^2.
+\]
+解（近端算子）：
+\[
+z^{k+1} = \prox_{\beta/\rho_3}\bigl(w^{k+1} - \mu_3^k\bigr).
+\]
+
+\subsection*{2. 更新字典系数 \(w\)}
+子问题：
+\[
+\min_{w} \; \frac{\rho_2}{2} \Bigl\| v - P + \sum_i w_i D_i + \mu_2 \Bigr\|^2 + \frac{\rho_3}{2} \|z - w + \mu_3\|^2.
+\]
+解（二次型闭式解）：
+\[
+w^{k+1} = \left( \rho_2 \sum_i D_i^\top D_i + \rho_3 I \right)^{-1}
+\left( \rho_2 \sum_i D_i^\top (P - v - \mu_2) + \rho_3 (z^{k+1} + \mu_3^k) \right).
+\]
+
+\subsection*{3. 更新辅助变量 \(v\)（约束 \(v = P - \sum_i w_i D_i\)）}
+子问题：
+\[
+\min_{v} \; \alpha \|v\|_p^p + \frac{\rho_2}{2} \Bigl\| v - P + \sum_i w_i D_i + \mu_2 \Bigr\|^2.
+\]
+解（近端算子）：
+\[
+v^{k+1} = \prox_{\alpha/\rho_2}\Bigl( P^{k+1} - \sum_i w_i^{k+1} D_i - \mu_2^k \Bigr).
+\]
+
+\subsection*{4. 更新物理变量 \(A\) 和 \(S\)（\(P = \{t,A,S\}\)，\(t\) 固定）}
+定义 \(\mathbf{b} = [A; S]\)，\(H = [(1-t)\odot I,\; I]\)，残差 \(r = y - t\odot u\)。  
+字典重构部分 \(\hat{P} = \sum_i w_i D_i\)，提取其 \(A,S\) 分量 \(\hat{\mathbf{b}} = \EE_{A,S}(\hat{P})\)，  
+令 \(\tilde{\mathbf{b}} = \hat{\mathbf{b}} - v + \mu_2\)。
+
+子问题：
+\[
+\min_{\mathbf{b}} \; \frac{1}{2\sigma^2} \| r - H\mathbf{b} \|^2 + \frac{\rho_2}{2} \| \mathbf{b} - \tilde{\mathbf{b}} \|^2.
+\]
+解（线性最小二乘闭式解）：
+\[
+\mathbf{b}^{k+1} = \left( \frac{1}{\sigma^2} H^\top H + \rho_2 I \right)^{-1}
+\left( \frac{1}{\sigma^2} H^\top r + \rho_2 \tilde{\mathbf{b}} \right).
+\]
+逐像素实现（每个像素 \(j\)，令 \(a_j = 1 - t_j\)）：
+\[
+\begin{bmatrix} A_j^{k+1} \\ S_j^{k+1} \end{bmatrix}
+= \left( \frac{1}{\sigma^2} \begin{bmatrix} a_j^2 & a_j \\ a_j & 1 \end{bmatrix} + \rho_2 I_2 \right)^{-1}
+\left( \frac{r_j}{\sigma^2} \begin{bmatrix} a_j \\ 1 \end{bmatrix} + \rho_2 \begin{bmatrix} \tilde{A}_j \\ \tilde{S}_j \end{bmatrix} \right).
+\]
+
+\subsection*{5. 透射率图 \(t\)}
+\(t\) 视为**固定先验**（例如通过暗通道法预先估计），不参与优化更新。
+
+\subsection*{6. 更新干净图像 \(x\)}
+子问题：
+\[
+\min_{x} \; \lambda \|x\|_p^p + \frac{\rho_1}{2} \|u - x + \mu_1\|^2.
+\]
+解（近端算子）：
+\[
+x^{k+1} = \prox_{\lambda/\rho_1}\bigl( u^k + \mu_1^k \bigr).
+\]
+
+\subsection*{7. 更新辅助变量 \(u\)（约束 \(u = x\)）}
+子问题：
+\[
+\min_{u} \; \frac{1}{2\sigma^2} \| y - F(u,P) \|^2 + \frac{\rho_1}{2} \| u - x + \mu_1 \|^2,
+\]
+其中 \(F(u,P) = t\odot u + (1-t)\odot A + S\)。
+解（线性最小二乘闭式解，令 \(J = \operatorname{diag}(t)\)，\(F_0 = (1-t)\odot A + S\)）：
+\[
+u^{k+1} = \left( \frac{1}{\sigma^2} J^\top J + \rho_1 I \right)^{-1}
+\left( \frac{1}{\sigma^2} J^\top (y - F_0) + \rho_1 (x^{k+1} - \mu_1^k) \right).
+\]
+
+\subsection*{8. 更新对偶变量 \(\mu_1, \mu_2, \mu_3\)}
+梯度上升步（显式更新）：
+\[
+\begin{aligned}
+\mu_1^{k+1} &= \mu_1^k + \bigl( u^{k+1} - x^{k+1} \bigr),\\[2mm]
+\mu_2^{k+1} &= \mu_2^k + \bigl( v^{k+1} - P^{k+1} + \sum_i w_i^{k+1} D_i \bigr),\\[2mm]
+\mu_3^{k+1} &= \mu_3^k + \bigl( z^{k+1} - w^{k+1} \bigr).
+\end{aligned}
+\]
+
+\end{document}

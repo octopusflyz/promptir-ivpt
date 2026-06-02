@@ -340,8 +340,12 @@ class PromptGenBlock(nn.Module):
         # === 新增功能：pixel-wise 通道压缩 → t_map（透射率图）===
         # 直接将特征 x 送入 t_refine，由可学习的 Conv2d(C→C) 完成通道压缩
         # 替代原来不可学习的 x.mean(dim=1) 均等压缩
+        
+        # === t_map 暂时禁用 ===
         t_map = self.t_refine(x)  # (B, C, H, W)，经细化后输出，和 x 同维度
         t_map = self.alpha * t_map  # 乘上可学习的残差系数
+        # t_map = torch.zeros_like(x)  # 保持返回值维度兼容
+        # =========================
 
         return prompt, t_map
 

@@ -139,7 +139,7 @@ if __name__ == '__main__':
     torch.cuda.set_device(testopt.cuda)  # 设置CUDA设备
 
     # 检查点路径 - 循环测试多个epoch
-    ckpt_base_path = "/mnt/netdisk2/zhangyf/workspace/restoration/P2P_extend_start/train_ckpt/tmap_5proto_all3_cos_1/"
+    ckpt_base_path = "/mnt/netdisk2/zhangyf/workspace/restoration/P2P_extend_start/train_ckpt/tmap_res_5proto_all3_cos_1/"
     output_txt_path = testopt.output_txt
     with open(output_txt_path, 'w') as f:
         f.write("Epoch\tDenoise_Sigma15_PSNR\tDenoise_Sigma15_SSIM\tDenoise_Sigma25_PSNR\tDenoise_Sigma25_SSIM\tDenoise_Sigma50_PSNR\tDenoise_Sigma50_SSIM\tDerain_PSNR\tDerain_SSIM\tDehaze_PSNR\tDehaze_SSIM\n")
