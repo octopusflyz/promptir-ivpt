@@ -27,5 +27,5 @@
  --denoise_path "/mnt/netdisk2/zhangyf/datasets/Denoise/test/BSD68/" \
  --derain_path "/mnt/netdisk2/zhangyf/datasets/" \
  --dehaze_path "/mnt/netdisk2/zhangyf/datasets/SOTS/outdoor/" \
- --ckpt_name "t-residual-50.ckpt" \
- --output_path "output/res_t_estimate_50/" 
+ --ckpt_name "epoch=107.ckpt" \
+ --output_path "output/epoch=107/" 

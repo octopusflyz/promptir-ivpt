@@ -349,6 +349,8 @@ class PromptGenBlock(nn.Module):
         # mu2_emb_proj: μ₂ (B, C, H, W) → GAP → (B, C) → 投影到 lin_dim 加到 emb 上
         # 对应 w-update: w 中含 μ₂ 项
         self.mu2_emb_proj = nn.Linear(in_channels, lin_dim)
+        # mu3_emb_proj: μ₃ (B, 5) → 投影到 lin_dim 加到 emb 上（w-update 中含 μ₃ 项）
+        self.mu3_emb_proj = nn.Linear(prompt_len, lin_dim)
         # mu2_w_proj: μ₂ (B, C, H, W) → GAP → (B, C) → 投影到 prompt_len 加到 prompt_weights 上
         # 对应 v-update: v^{k+1} = prox(P - Σw_iD_i - μ₂)
         self.mu2_w_proj = nn.Linear(in_channels, prompt_len)
@@ -390,6 +392,9 @@ class PromptGenBlock(nn.Module):
         if mu2 is not None:
             mu2_emb = self.mu2_emb_proj(mu2.mean(dim=(-2,-1)))  # (B, C) → (B, lin_dim)
             emb = emb + self.eta_fixed * mu2_emb
+        if mu3 is not None:
+            mu3_emb = self.mu3_emb_proj(mu3)  # (B, 5) → (B, lin_dim)
+            emb = emb + self.eta_fixed * mu3_emb
 
         prompt_weights = F.softmax(self.linear_layer(emb), dim=1)
 
@@ -494,27 +499,31 @@ class PromptIR(nn.Module):
         self.reduce_noise_level3 = nn.Conv2d(int(dim*2**2)+512,int(dim*2**2),kernel_size=1,bias=bias)
 
 
-        # --- μ1 投影层（decoder 内部 u-update 使用）---
-        self.mu1_proj_L3_new = nn.Conv2d(dim*8, dim*4, kernel_size=1)   # 384→192
-        self.mu1_proj_L2_new = nn.Conv2d(dim*4, dim*2, kernel_size=1)   # 192→96
-        self.mu1_proj_L1_new = nn.Conv2d(dim*2, dim*2, kernel_size=1)  # 96→96
+        # --- μ₁ 投影层（decoder 内部 u-update 使用）---
+        self.mu1_proj_L3_u = nn.Conv2d(dim*8, dim*4, kernel_size=1)   # 384→192
+        self.mu1_proj_L2_u = nn.Conv2d(dim*4, dim*2, kernel_size=1)   # 192→96
+        self.mu1_proj_L1_u = nn.Conv2d(dim*2, dim*2, kernel_size=1)  # 96→96
 
-        # --- update μ 投影层：concat 前将 μ 投影到与 feat 相同通道数 ---
-        self.mu_proj_L3_to_L2 = nn.Conv2d(dim*8, dim*4, kernel_size=1)  # 384→192
-        self.mu_proj_L2_to_L1 = nn.Conv2d(dim*4, dim*2, kernel_size=1)  # 192→96
+        # --- μ₁ update 投影层：concat 前将 μ₁ 投影到与 feat 相同通道数 ---
+        self.mu1_proj_L3_to_L2 = nn.Conv2d(dim*8, dim*4, kernel_size=1)  # 384→192
+        self.mu1_proj_L2_to_L1 = nn.Conv2d(dim*4, dim*2, kernel_size=1)  # 192→96
+
+        # --- μ₂ update 投影层（独立于 μ₁）：concat 前将 μ₂ 投影到与 feat 相同通道数 ---
+        self.mu2_proj_L3_to_L2 = nn.Conv2d(dim*8, dim*4, kernel_size=1)  # 384→192
+        self.mu2_proj_L2_to_L1 = nn.Conv2d(dim*4, dim*2, kernel_size=1)  # 192→96
 
         # --- decoder（包装进 MambaBlockWithUpdate，自动在每个 block 内注入 u-update）---
         self.decoder_level3 = MambaBlockWithUpdate(
             nn.Sequential(*[MambaBlock(dim=int(dim*2**2), num_heads=heads[2], ffn_expansion_factor=ffn_expansion_factor, bias=bias, LayerNorm_type=LayerNorm_type) for i in range(num_blocks[2])]),
-            self.mu1_proj_L3_new, eta=0.05
+            self.mu1_proj_L3_u, eta=0.05
         )
         self.decoder_level2 = MambaBlockWithUpdate(
             nn.Sequential(*[MambaBlock(dim=int(dim*2**1), num_heads=heads[1], ffn_expansion_factor=ffn_expansion_factor, bias=bias, LayerNorm_type=LayerNorm_type) for i in range(num_blocks[1])]),
-            self.mu1_proj_L2_new, eta=0.05
+            self.mu1_proj_L2_u, eta=0.05
         )
         self.decoder_level1 = MambaBlockWithUpdate(
             nn.Sequential(*[MambaBlock(dim=int(dim*2**1), num_heads=heads[0], ffn_expansion_factor=ffn_expansion_factor, bias=bias, LayerNorm_type=LayerNorm_type) for i in range(num_blocks[0])]),
-            self.mu1_proj_L1_new, eta=0.05
+            self.mu1_proj_L1_u, eta=0.05
         )
 
 
@@ -546,9 +555,9 @@ class PromptIR(nn.Module):
         # 每个 Level 有独立的可学习 μ1, μ2, μ3（初始为零，训练中学到有用的方向）
         # ==============================================================
 
-        # --- μ 初始值生成器 ---
-        # 从 Level3 的输入 latent（深层语义特征）预测初始 μ
-        self.mu_init = nn.Sequential(
+        # --- μ₁ 初始值生成器 ---
+        # 从 Level3 的输入 latent（深层语义特征）预测初始 μ₁
+        self.mu1_init = nn.Sequential(
             nn.AdaptiveAvgPool2d(1),
             nn.Flatten(start_dim=1),
             nn.Linear(dim * 8, dim * 8),
@@ -557,17 +566,40 @@ class PromptIR(nn.Module):
             Rearrange('b (c h w) -> b c h w', c=dim*8, h=16, w=16)
         )
 
-        # --- update 模块：融合当前层 μ 和 feat，输出下一层分辨率的 μ ---
-        # 统一 update 结构：cat(μ_n, feat_n) → 降通道 → μ_{n-1}
-        # μ 在 concat 前已通过 mu_proj_* 投影到与 feat 相同通道数
-        # Level3 → Level2: mu_proj(384→192, 32x32) + feat(192, 32x32) → μ_L2(192ch, 32x32)
-        self.update_L3_to_L2 = nn.Sequential(
+        # --- μ₂ 初始值生成器（独立于 μ₁）---
+        # 从 Level3 的输入 latent（深层语义特征）预测初始 μ₂
+        self.mu2_init = nn.Sequential(
+            nn.AdaptiveAvgPool2d(1),
+            nn.Flatten(start_dim=1),
+            nn.Linear(dim * 8, dim * 8),
+            nn.ReLU(),
+            nn.Linear(dim * 8, dim * 8 * 16 * 16),   # 输出 (384, 16, 16) 形状
+            Rearrange('b (c h w) -> b c h w', c=dim*8, h=16, w=16)
+        )
+
+        # --- μ₁ update 模块：融合当前层 μ₁ 和 feat，输出下一层分辨率的 μ₁ ---
+        # Level3 → Level2: mu1_proj(384→192, 32x32) + feat(192, 32x32) → μ1_L2(192ch, 32x32)
+        self.update_mu1_L3_to_L2 = nn.Sequential(
             nn.Conv2d(dim*4*2, dim*4, kernel_size=3, padding=1),
             nn.ReLU(),
             nn.Conv2d(dim*4, dim*4, kernel_size=3, padding=1),
         )
-        # Level2 → Level1: mu_proj(192→96, 64x64) + feat(96, 64x64) → μ_L1(96ch, 64x64)
-        self.update_L2_to_L1 = nn.Sequential(
+        # Level2 → Level1: mu1_proj(192→96, 64x64) + feat(96, 64x64) → μ1_L1(96ch, 64x64)
+        self.update_mu1_L2_to_L1 = nn.Sequential(
+            nn.Conv2d(dim*2*2, dim*2, kernel_size=3, padding=1),
+            nn.ReLU(),
+            nn.Conv2d(dim*2, dim*2, kernel_size=3, padding=1),
+        )
+
+        # --- μ₂ update 模块（独立于 μ₁）：融合当前层 μ₂ 和 feat，输出下一层分辨率的 μ₂ ---
+        # Level3 → Level2: mu2_proj(384→192, 32x32) + feat(192, 32x32) → μ2_L2(192ch, 32x32)
+        self.update_mu2_L3_to_L2 = nn.Sequential(
+            nn.Conv2d(dim*4*2, dim*4, kernel_size=3, padding=1),
+            nn.ReLU(),
+            nn.Conv2d(dim*4, dim*4, kernel_size=3, padding=1),
+        )
+        # Level2 → Level1: mu2_proj(192→96, 64x64) + feat(96, 64x64) → μ2_L1(96ch, 64x64)
+        self.update_mu2_L2_to_L1 = nn.Sequential(
             nn.Conv2d(dim*2*2, dim*2, kernel_size=3, padding=1),
             nn.ReLU(),
             nn.Conv2d(dim*2, dim*2, kernel_size=3, padding=1),
@@ -581,6 +613,20 @@ class PromptIR(nn.Module):
             nn.Linear(dim * 8, 5),
         )
 
+        # --- μ3 update 模块：始终保持 (B, 5)，与当前层 feat 的 GAP 融合后更新 ---
+        # Level3 → Level2: concat(mu3(5), GAP(feat_L3)(192)) → MLP → mu3_L2(5)
+        self.update_mu3_L3_to_L2 = nn.Sequential(
+            nn.Linear(5 + dim * 4, dim * 4),
+            nn.ReLU(),
+            nn.Linear(dim * 4, 5),
+        )
+        # Level2 → Level1: concat(mu3(5), GAP(feat_L2)(96)) → MLP → mu3_L1(5)
+        self.update_mu3_L2_to_L1 = nn.Sequential(
+            nn.Linear(5 + dim * 2, dim * 2),
+            nn.ReLU(),
+            nn.Linear(dim * 2, 5),
+        )
+
         # μ1 投影层：用于 decoder feature 注入（保留，仅 decoder 外部预注入使用）
         self.mu1_proj_L3_inj = nn.Conv2d(dim*8, dim*4, kernel_size=1)   # 384→192
         self.mu1_proj_L2_inj = nn.Conv2d(dim*4, dim*2, kernel_size=1)   # 192→96
@@ -591,13 +637,31 @@ class PromptIR(nn.Module):
         链式 μ 传递设计：
           Level3 → Level2 → Level1（低分辨率到高分辨率）
 
-        μ 的流向:
-          mu_L3 = init(latent)             ← μ 的源头
-          Level3: mu_L3 注入 → decoder_level3 → feat_L3
-                  mu_L2 = update(mu_L3, feat_L3)
-          Level2: mu_L2 注入 → decoder_level2 → feat_L2
-                  mu_L1 = update(mu_L2, feat_L2)
-          Level1: mu_L1 注入 → decoder_level1 → feat_L1 → 图像恢复 → loss → backward
+        μ₁/μ₂/μ₃ 各自独立初始化、独立更新、独立注入各层：
+
+        μ₁ 的流向（独立于 μ₂）:
+          mu1_L3 = mu1_init(latent)          ← μ₁ 的源头
+          Level3: mu1_L3 注入 → decoder_level3 → feat_L3
+                  mu1_L2 = update_mu1_L3_to_L2(mu1_up, feat_L3)
+          Level2: mu1_L2 注入 → decoder_level2 → feat_L2
+                  mu1_L1 = update_mu1_L2_to_L1(mu1_up, feat_L2)
+          Level1: mu1_L1 注入 → decoder_level1 → feat_L1 → 图像恢复 → loss → backward
+
+        μ₂ 的流向（独立于 μ₁）:
+          mu2_L3 = mu2_init(latent)          ← μ₂ 的源头
+          Level3: mu2_L3 注入 → prompt3(w-update) → ...
+                  mu2_L2 = update_mu2_L3_to_L2(mu2_up, feat_L3)
+          Level2: mu2_L2 注入 → prompt2(w-update) → ...
+                  mu2_L1 = update_mu2_L2_to_L1(mu2_up, feat_L2)
+          Level1: mu2_L1 注入 → prompt1(w-update) → ...
+
+        μ₃ 的流向（始终保持 (B, 5) 维度不变，通过 feat GAP 融合更新）:
+          mu3_L3 = mu3_init(latent)        ← μ₃ 的源头 (B, 5)
+          Level3: mu3_L3 注入 → prompt3(z-update) → ...
+                  mu3_L2 = update_mu3_L3_to_L2(mu3, GAP(feat_L3))  → (B, 5)
+          Level2: mu3_L2 注入 → prompt2(z-update) → ...
+                  mu3_L1 = update_mu3_L2_to_L1(mu3, GAP(feat_L2))  → (B, 5)
+          Level1: mu3_L1 注入 → prompt1(z-update) → ...
 
         参数:
             inp_img: 输入图像
@@ -621,8 +685,9 @@ class PromptIR(nn.Module):
         inp_enc_level4 = self.down3_4(out_enc_level3)
         latent = self.latent(inp_enc_level4)
 
-        # ========== μ 源头初始化 ==========
-        mu = self.mu_init(latent)  # (B, 384, 16, 16)
+        # ========== μ 源头初始化（μ₁、μ₂、μ₃ 独立初始化）==========
+        mu1 = self.mu1_init(latent)  # (B, 384, 16, 16)
+        mu2 = self.mu2_init(latent)  # (B, 384, 16, 16)
         mu3 = self.mu3_init(F.adaptive_avg_pool2d(latent, 1))  # (B, 5)
 
         # ==============================================================
@@ -631,7 +696,7 @@ class PromptIR(nn.Module):
         # === ADMM μ 链式更新：μ3 → μ_L2 → μ_L1 ===
         # ==============================================================
         if self.decoder:
-            dec3_param, t3_map = self.prompt3(latent, mu, mu, mu3)
+            dec3_param, t3_map = self.prompt3(latent, mu1, mu2, mu3)
             latent = latent + t3_map
             latent = torch.cat([latent, dec3_param], 1)
             latent = self.noise_level3(latent)
@@ -642,27 +707,35 @@ class PromptIR(nn.Module):
         inp_dec_level3 = torch.cat([inp_dec_level3, out_enc_level3], 1)
         inp_dec_level3 = self.reduce_chan_level3(inp_dec_level3)
 
-        # μ1 注入（feature 注入）
-        mu1_L3_in = F.interpolate(self.mu1_proj_L3_inj(mu), size=inp_dec_level3.shape[-2:], mode='bilinear', align_corners=False)
+        # μ₁ 注入（feature 注入）
+        mu1_L3_in = F.interpolate(self.mu1_proj_L3_inj(mu1), size=inp_dec_level3.shape[-2:], mode='bilinear', align_corners=False)
         inp_dec_level3 = inp_dec_level3 + self.eta_fixed * mu1_L3_in
 
-        # decoder 内部：每个 MambaBlock 在 spatial_out 后、ffn 前自动注入 u-update μ1
-        out_dec_level3 = self.decoder_level3(inp_dec_level3, mu)
+        # decoder 内部：每个 MambaBlock 在 spatial_out 后、ffn 前自动注入 u-update μ₁
+        out_dec_level3 = self.decoder_level3(inp_dec_level3, mu1)
 
         # feat_L3 用于生成下一层 μ
         feat_L3 = out_dec_level3
-        # μ 当前是 384ch/16×16，先上采样到 32×32，再投影到 192ch 以匹配 feat_L3
-        mu_up = self.mu_proj_L3_to_L2(
-            F.interpolate(mu, size=feat_L3.shape[-2:], mode='bilinear', align_corners=False)
+        # μ₁ 链式更新：384ch/16×16 → 上采样到 32×32，投影到 192ch 以匹配 feat_L3
+        mu1_up = self.mu1_proj_L3_to_L2(
+            F.interpolate(mu1, size=feat_L3.shape[-2:], mode='bilinear', align_corners=False)
         )  # (B, 192, 32, 32)
-        mu = self.update_L3_to_L2(torch.cat([mu_up, feat_L3], dim=1))  # (B, 192, 32, 32)
+        mu1 = self.update_mu1_L3_to_L2(torch.cat([mu1_up, feat_L3], dim=1))  # (B, 192, 32, 32)
+        # μ₂ 链式更新：Level3 → Level2
+        mu2_up = self.mu2_proj_L3_to_L2(
+            F.interpolate(mu2, size=feat_L3.shape[-2:], mode='bilinear', align_corners=False)
+        )  # (B, 192, 32, 32)
+        mu2 = self.update_mu2_L3_to_L2(torch.cat([mu2_up, feat_L3], dim=1))  # (B, 192, 32, 32)
+        # μ₃ 链式更新：始终保持 (B, 5)，与 feat 的 GAP 融合
+        mu3_feat_gap = F.adaptive_avg_pool2d(feat_L3, 1).squeeze(-1).squeeze(-1)  # (B, 192)
+        mu3 = self.update_mu3_L3_to_L2(torch.cat([mu3, mu3_feat_gap], dim=1))  # (B, 5)
 
         # ==============================================================
         # Level2: 中间分辨率 (192ch, 32x32)
         # === prompt2 在 decoder_level3 之后、up3_2 之前注入 ===
         # ==============================================================
         if self.decoder:
-            dec2_param, t2_map = self.prompt2(out_dec_level3, mu, mu, mu3)
+            dec2_param, t2_map = self.prompt2(out_dec_level3, mu1, mu2, mu3)
             out_dec_level3 = out_dec_level3 + t2_map
             out_dec_level3 = torch.cat([out_dec_level3, dec2_param], 1)
             out_dec_level3 = self.noise_level2(out_dec_level3)
@@ -672,27 +745,35 @@ class PromptIR(nn.Module):
         inp_dec_level2 = torch.cat([inp_dec_level2, out_enc_level2], 1)
         inp_dec_level2 = self.reduce_chan_level2(inp_dec_level2)
 
-        # μ1 注入
-        mu1_L2_in = F.interpolate(self.mu1_proj_L2_inj(mu), size=inp_dec_level2.shape[-2:], mode='bilinear', align_corners=False)
+        # μ₁ 注入
+        mu1_L2_in = F.interpolate(self.mu1_proj_L2_inj(mu1), size=inp_dec_level2.shape[-2:], mode='bilinear', align_corners=False)
         inp_dec_level2 = inp_dec_level2 + self.eta_fixed * mu1_L2_in
 
-        # decoder 内部：每个 MambaBlock 在 spatial_out 后、ffn 前自动注入 u-update μ1
-        out_dec_level2 = self.decoder_level2(inp_dec_level2, mu)
+        # decoder 内部：每个 MambaBlock 在 spatial_out 后、ffn 前自动注入 u-update μ₁
+        out_dec_level2 = self.decoder_level2(inp_dec_level2, mu1)
 
         # feat_L2 用于生成下一层 μ
         feat_L2 = out_dec_level2
-        # μ 当前是 192ch/32×32，先上采样到 64×64，再投影到 96ch 以匹配 feat_L2
-        mu_up = self.mu_proj_L2_to_L1(
-            F.interpolate(mu, size=feat_L2.shape[-2:], mode='bilinear', align_corners=False)
+        # μ₁ 链式更新：192ch/32×32 → 上采样到 64×64，投影到 96ch 以匹配 feat_L2
+        mu1_up = self.mu1_proj_L2_to_L1(
+            F.interpolate(mu1, size=feat_L2.shape[-2:], mode='bilinear', align_corners=False)
         )  # (B, 96, 64, 64)
-        mu = self.update_L2_to_L1(torch.cat([mu_up, feat_L2], dim=1))  # (B, 96, 64, 64)
+        mu1 = self.update_mu1_L2_to_L1(torch.cat([mu1_up, feat_L2], dim=1))  # (B, 96, 64, 64)
+        # μ₂ 链式更新：Level2 → Level1
+        mu2_up = self.mu2_proj_L2_to_L1(
+            F.interpolate(mu2, size=feat_L2.shape[-2:], mode='bilinear', align_corners=False)
+        )  # (B, 96, 64, 64)
+        mu2 = self.update_mu2_L2_to_L1(torch.cat([mu2_up, feat_L2], dim=1))  # (B, 96, 64, 64)
+        # μ₃ 链式更新：始终保持 (B, 5)，与 feat 的 GAP 融合
+        mu3_feat_gap = F.adaptive_avg_pool2d(feat_L2, 1).squeeze(-1).squeeze(-1)  # (B, 96)
+        mu3 = self.update_mu3_L2_to_L1(torch.cat([mu3, mu3_feat_gap], dim=1))  # (B, 5)
 
         # ==============================================================
         # Level1: 最高分辨率 (96ch, 64x64)
         # === prompt1 在 decoder_level2 之后、up2_1 之前注入 ===
         # ==============================================================
         if self.decoder:
-            dec1_param, t1_map = self.prompt1(out_dec_level2, mu, mu, mu3)
+            dec1_param, t1_map = self.prompt1(out_dec_level2, mu1, mu2, mu3)
             out_dec_level2 = out_dec_level2 + t1_map
             out_dec_level2 = torch.cat([out_dec_level2, dec1_param], 1)
             out_dec_level2 = self.noise_level1(out_dec_level2)
@@ -701,12 +782,12 @@ class PromptIR(nn.Module):
         inp_dec_level1 = self.up2_1(out_dec_level2)
         inp_dec_level1 = torch.cat([inp_dec_level1, out_enc_level1], 1)
 
-        # μ1 注入
-        mu1_L1_in = F.interpolate(self.mu1_proj_L1_inj(mu), size=inp_dec_level1.shape[-2:], mode='bilinear', align_corners=False)
+        # μ₁ 注入
+        mu1_L1_in = F.interpolate(self.mu1_proj_L1_inj(mu1), size=inp_dec_level1.shape[-2:], mode='bilinear', align_corners=False)
         inp_dec_level1 = inp_dec_level1 + self.eta_fixed * mu1_L1_in
 
-        # decoder 内部：每个 MambaBlock 在 spatial_out 后、ffn 前自动注入 u-update μ1
-        out_dec_level1 = self.decoder_level1(inp_dec_level1, mu)
+        # decoder 内部：每个 MambaBlock 在 spatial_out 后、ffn 前自动注入 u-update μ₁
+        out_dec_level1 = self.decoder_level1(inp_dec_level1, mu1)
 
         out_dec_level1 = self.refinement(out_dec_level1)
         out_dec_level1 = self.output(out_dec_level1) + inp_img
