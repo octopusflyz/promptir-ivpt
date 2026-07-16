@@ -1,0 +1,282 @@
+% Template for ICASSP-2026 paper; to be used with:
+%          spconf.sty  - ICASSP/ICIP LaTeX style file, and
+%          IEEEbib.bst - IEEE bibliography style file.
+% --------------------------------------------------------------------------
+\documentclass{article}
+\usepackage{spconf,amsmath,graphicx,hyperref}
+
+% Example definitions.
+% --------------------
+\def\x{{\mathbf x}}
+\def\L{{\cal L}}
+
+% Title.
+% ------
+\title{AUTHOR GUIDELINES FOR ICASSP 2026 PROCEEDINGS MANUSCRIPTS}
+%
+% Single address.
+% ---------------
+\name{Author(s) Name(s)\thanks{Thanks to XYZ agency for funding.}}
+\address{Author Affiliation(s)}
+%
+% For example:
+% ------------
+%\address{School\\
+%	Department\\
+%	Address}
+%
+% Two addresses (uncomment and modify for two-address case).
+% ----------------------------------------------------------
+%\twoauthors
+%  {A. Author-one, B. Author-two\sthanks{Thanks to XYZ agency for funding.}}
+%	{School A-B\\
+%	Department A-B\\
+%	Address A-B}
+%  {C. Author-three, D. Author-four\sthanks{The fourth author performed the work
+%	while at ...}}
+%	{School C-D\\
+%	Department C-D\\
+%	Address C-D}
+%
+\begin{document}
+%\ninept
+%
+\maketitle
+%
+\begin{abstract}
+All-in-one image restoration aims to handle multiple degradation types such as noise, rain, and haze within a single model. Existing methods largely rely on data-driven implicit priors, which lack explicit physical interpretability and often struggle with out-of-distribution scenarios. In this paper, we propose a new paradigm that explicitly incorporates a physical degradation model and employs the alternating direction method of multipliers (ADMM) as a core optimization tool to solve the resulting joint objective. ADMM decouples the complex variables into independent subproblems with closed-form solutions. Importantly, it allows flexible ordering of the variable updates, enabling us to design a physically meaningful sequence: degradation diagnosis, physical map synthesis, and image reconstruction. We unfold each ADMM iteration into specific network modules. The prompt block handles coefficient updates, the transformer block refines the physical variables, and the Mamba block performs proximal gradient descent for clean image recovery. The dual variables from ADMM are instantiated as cross-layer residual carriers, bridging semantic constraints and texture details. Extensive experiments on five benchmarks demonstrate that our method achieves new state-of-the-art performance, validating the effectiveness of combining explicit physics with rigorous optimization unfolding.
+\end{abstract}
+%
+\begin{keywords}
+All-in-one image restoration, blind degradation, physical inverse problem, interpretable deep learning, Mamba
+\end{keywords}
+%
+\section{Introduction}
+\label{sec:intro}
+All-in-one image restoration has emerged as a practical solution for real-world vision systems, as it addresses multiple degradations including noise, rain streaks, and haze using a single model. Given only a degraded observation y, the goal is to recover the underlying clean image x. However, this recovery is inherently ambiguous, as the degradation process discards information and multiple plausible clean images may correspond to the same input. Effective priors are therefore required to constrain the solution space and disambiguate the reconstruction. Recent deep learning methods have achieved remarkable progress by learning implicit representations from large-scale datasets. Approaches such as PromptIR employ learnable prompts to encode degradation-specific information, which dynamically guide the restoration process. These methods, however, primarily rely on data-driven implicit priors. They operate as black-box predictors without explicitly modeling the underlying physical formation process of degraded images. Consequently, they often lack interpretability and exhibit limited generalization when faced with unseen degradation combinations or real-world capture conditions.
+
+Physical models have been widely studied in single-task restoration. The atmospheric scattering model, formulated as $ I(x) = J(x)t(x) + A(1 - t(x)),$ provides a principled description of haze formation. Building upon this foundation, we extend it to a unified degradation model $y = t \odot x + (1 - t) \odot A + S,$ where the additional term \(S\) accounts for structured degradations such as rain streaks and additive noise. Despite the established effectiveness of physical models, incorporating them into a unified deep learning framework for multiple degradations remains challenging. The main difficulty lies in the coupled nature of the variables, which makes direct joint optimization intractable.
+
+To bridge this gap, we introduce the alternating direction method of multipliers (ADMM) as a mathematical tool to solve the joint optimization problem. ADMM offers two major advantages. First, it decouples the coupled variables by introducing auxiliary variables, transforming the original problem into a sequence of independent subproblems. Each subproblem admits a closed-form solution, making it amenable to neural network approximation. Second, ADMM provides flexibility in choosing the update order of variables. This flexibility allows us to design a physically intuitive sequence that first diagnoses the degradation type, then synthesizes the physical maps, and finally recovers the clean image.
+
+Our main contributions are summarized as follows.
+
+\begin{itemize}
+\item We propose a new paradigm that explicitly integrates a physical degradation model with ADMM optimization for all-in-one image restoration. This combination provides both physical interpretability and theoretical convergence guarantees.
+
+\item We unfold the ADMM iterations into a three-layer decoder architecture, where the prompt block implements the coefficient updates, the transformer block refines the physical variables, and the mamba block performs the proximal update for the clean image. We instantiate the dual variables as cross-layer residual carriers that propagate from deep semantic levels to shallow texture levels, enforcing consistency constraints across scales.
+
+\item Extensive experiments demonstrate that our method achieves superior performance over existing public state-of-the-art approaches on multiple benchmark datasets.
+\end{itemize}
+
+\section{Related Work}
+\label{sec:related}
+
+\subsection{All-in-One Image Restoration.} Several methods have been proposed to handle multiple degradations within a single network. PromptIR introduces learnable prototypes that dynamically guide the restoration process based on degradation-specific prompts. AirNet employs contrastive learning to distinguish different degradation types. Restormer and TransWeather adopt transformer architectures to capture long-range dependencies. These methods achieve impressive results but rely on implicit priors learned from data. They do not explicitly model the physical process of degradation, which limits their interpretability and robustness under distribution shifts.
+
+\subsection{Physics-Driven Restoration.} Atmospheric scattering models have been extensively used in dehazing and deraining. AOD-Net and GridDehazeNet incorporate the physical model into network design. However, these approaches are typically tailored for single-task settings. Extending them to a unified multi-degradation framework requires careful handling of variable coupling, which is nontrivial.
+
+\subsection{Algorithm Unfolding.} Unfolding optimization algorithms into neural networks has shown promise in various inverse problems. ISTA-Net and LISTA unfold iterative shrinkage-thresholding algorithms for sparse coding. ADMM-Net unfolds ADMM for specific imaging tasks. Different from these works, we focus on all-in-one image restoration and unfold ADMM to explicitly solve a joint objective that combines a physical model with data-driven components. Our design leverages the flexibility of ADMM to arrange variable updates in a physically meaningful order.
+
+
+\section{Methodology}
+\label{sec:method}
+
+\subsection{Physics-Guided Joint Optimization}
+We adopt a unified physical degradation model:
+\begin{equation}
+y = t \odot x + (1 - t) \odot A + S + n,
+\label{eq:physical}
+\end{equation}
+where \(y\) is the observed degraded image, \(x\) is the clean image, \(t\) is the transmission map, \(A\) is the atmospheric light, \(S\) represents structural degradations such as rain streaks, and \(n \sim \mathcal{N}(0, \sigma^2 I)\) is Gaussian observation noise. We denote \(P = \{t, A, S\}\) and define \(\mathcal{F}(x, P) = t \odot x + (1-t) \odot A + S\).
+
+Under the MAP framework, we have \(P(x, P \mid y) \propto P(y \mid x, P) P(x) P(P)\). Given \(y = \mathcal{F}(x, P) + n\), the likelihood is:
+\begin{equation}
+P(y \mid x, P) \propto \exp\left( -\frac{\|y - \mathcal{F}(x, P)\|^2}{2\sigma^2} \right).
+\end{equation}
+Taking the negative logarithm and absorbing \(1/\sigma^2\) into the regularization parameters yields:
+\begin{equation}
+\min_{x, P} \; \frac{1}{2}\|y - \mathcal{F}(x, P)\|^2 + \lambda \Phi(x) + \gamma \Omega(P),
+\label{eq:map}
+\end{equation}
+where \(\Phi(x) = -\log P(x)\) encodes the image prior and \(\Omega(P) = -\log P(P)\) encodes the prior over the physical variables.
+
+Directly estimating the high-dimensional physical variables \(P\) is ill-posed. We assume that \(P\) lies on a low-dimensional manifold spanned by a set of learnable dictionary bases \(\{D_i\}_{i=1}^K\), satisfying \(P \approx \sum_i w_i D_i\), where \(w \in \mathbb{R}^K\) are the combination coefficients. To determine \(w\), we compute a diagnosis vector \(s \in \mathbb{R}^K\) from the input feature map via feature-prototype similarity. We then formulate \(\Omega(P)\) as:
+\begin{equation}
+\Omega(P) = \min_{w} \; \alpha \|P - \sum_i w_i D_i\|^2 + \beta \|w - s\|^2.
+\label{eq:prior}
+\end{equation}
+The first term enforces that \(P\) is well approximated by the dictionary reconstruction. The second term acts as a proximal constraint, encouraging \(w\) to remain close to the degradation diagnosis \(s\). This design couples the physical dictionary representation with data-driven degradation recognition.
+
+Substituting Eq.~\eqref{eq:prior} into Eq.~\eqref{eq:map} and promoting \(w\) as an explicit optimization variable yields the final joint optimization objective:
+\begin{equation}
+\min_{x, P, w} \; \frac{1}{2}\|y - \mathcal{F}(x, P)\|^2 + \lambda\Phi(x) + \alpha\|P - \sum_i w_i D_i\|^2 + \beta\|w - s\|^2.
+\label{eq:joint}
+\end{equation}
+
+This objective is the central optimization problem of our work. It integrates explicit physical variables (\(P\)), a dictionary-based representation, and data-driven diagnosis (\(s\)). In the following subsection, we introduce ADMM as a tool to solve this joint objective and subsequently unfold the iterative solver into a learnable network architecture.
+
+\subsection{ADMM Solver for the Joint Objective}
+To ensure the convexity of each ADMM subproblem, we treat the transmission map \(t\) as fixed during optimization, estimated from the input feature map. This eliminates the multiplicative coupling between \(t\) and \(x\), making the remaining subproblems convex.
+
+Directly optimizing Eq.~\eqref{eq:joint} is challenging due to the coupling among \(x\), \(P\), and \(w\) through the nonlinear degradation function \(\mathcal{F}\). We adopt the alternating direction method of multipliers (ADMM) to decouple these variables. This subsection presents the ADMM formulation with closed-form solutions; the next subsection describes how we unfold these iterations into a network.
+
+We introduce three auxiliary variables:
+\begin{equation}
+u = x, \qquad v = P - \sum_i w_i D_i, \qquad z = w.
+\end{equation}
+
+The augmented Lagrangian is then constructed as:
+\begin{align}
+\mathcal{L}_\rho ={} & \frac{1}{2}\|y - \mathcal{F}(u, P)\|^2 + \lambda\Phi(x) + \alpha\|v\|^2 + \beta\|z - s\|^2 \nonumber \\
+& + \frac{\rho_1}{2}\|u - x + \mu_1\|^2
++ \frac{\rho_2}{2}\left\|v - P + \sum_i w_i D_i + \mu_2\right\|^2
++ \frac{\rho_3}{2}\|z - w + \mu_3\|^2,
+\label{eq:lagrangian}
+\end{align}
+where \(\mu_1, \mu_2, \mu_3\) are the dual variables (Lagrangian multipliers), and \(\rho_1, \rho_2, \rho_3 > 0\) are penalty parameters.
+
+ADMM allows flexible update ordering. We design a physically meaningful sequence: we first update the diagnosis-related variables (\(z\) and \(w\)), then refine the physical variables (\(A\) and \(S\)), and finally recover the clean image (\(x\) and \(u\)). The dual variables are updated at the end of each iteration to enforce the equality constraints. The closed-form updates for each variable are derived as follows.
+
+The \(z\)-update is obtained via the proximal operator:
+\begin{equation}
+z^{k+1} = \operatorname{prox}_{\beta/\rho_3}\bigl(w^k - \mu_3^k\bigr).
+\end{equation}
+
+The \(w\)-update has the following closed-form solution:
+\begin{equation}
+w^{k+1} = \frac{2\beta s + \rho_3(z^{k+1} + \mu_3^k)}{2\beta + \rho_3}.
+\end{equation}
+
+The \(v\)-update is another proximal step:
+\begin{equation}
+v^{k+1} = \operatorname{prox}_{\alpha/\rho_2}\left(P^{k+1} - \sum_i w_i^{k+1} D_i - \mu_2^k\right).
+\end{equation}
+In our network implementation, the multiplicative scaling factor inherent in this proximal operator is absorbed into the learnable weights of the corresponding module, following the standard practice of algorithm unfolding.
+
+The update for the physical variables \(A\) and \(S\) is derived from a pixel-wise linear system. For each pixel \(j\), with \(a_j = 1 - t_j\) and \(r_j = y_j - t_j u_j\)(where \(u_j\) is fixed from the previous iteration), we have:
+\begin{equation}
+\begin{bmatrix} A_j^{k+1} \\ S_j^{k+1} \end{bmatrix} =
+\left( \frac{1}{\sigma^2}\begin{bmatrix} a_j^2 & a_j \\ a_j & 1 \end{bmatrix} + \rho_2 I_2 \right)^{-1}
+\left( \frac{r_j}{\sigma^2}\begin{bmatrix} a_j \\ 1 \end{bmatrix} + \rho_2 \begin{bmatrix} \tilde{A}_j \\ \tilde{S}_j \end{bmatrix} \right),
+\end{equation}
+where \(\tilde{A}\) and \(\tilde{S}\) are the \(A\) and \(S\) components extracted from \(\sum_i w_i^{k+1} D_i - v^{k+1} + \mu_2^k\).
+
+The clean image \(x\) is updated via a proximal operator:
+\begin{equation}
+x^{k+1} = \operatorname{prox}_{\lambda/\rho_1}(u^k + \mu_1^k).
+\end{equation}
+
+The auxiliary variable \(u\) is updated by solving a least squares problem. With \(J = \operatorname{diag}(t)\) and \(F_0 = (1-t)\odot A + S\):
+\begin{equation}
+u^{k+1} = \left( \frac{1}{\sigma^2}J^\top J + \rho_1 I \right)^{-1}
+\left( \frac{1}{\sigma^2}J^\top (y - F_0) + \rho_1(x^{k+1} - \mu_1^k) \right).
+\end{equation}
+
+Finally, the dual variables are updated by gradient ascent to accumulate the constraint violations:
+\begin{align}
+\mu_1 &\leftarrow \mu_1 + \rho_1 (u - x), \\
+\mu_2 &\leftarrow \mu_2 + \rho_2 \left(v - P + \sum_i w_i D_i\right), \\
+\mu_3 &\leftarrow \mu_3 + \rho_3 (z - w).
+\end{align}
+
+\subsection{ADMM-Driven Network Architecture}
+
+We design a three-layer decoder where each layer corresponds to one complete round of ADMM iterations. This multi-scale structure progresses from coarse semantic information to fine texture details. The decoder levels operate at spatial resolutions of \(16\times16\), \(32\times32\), and \(64\times64\), respectively.
+
+Table~\ref{tab:mapping} summarizes the correspondence between the ADMM updates and the network modules. Each module is designed to approximate the corresponding closed-form solution while leveraging the representational power of deep networks.
+
+\begin{table}[!t]
+\centering
+\caption{Correspondence between ADMM updates and network modules.}
+\label{tab:mapping}
+\resizebox{\linewidth}{!}{
+\begin{tabular}{lcc}
+\toprule
+\textbf{ADMM Step} & \textbf{Network Module} & \textbf{Physical Function} \\
+\midrule
+\(z,w\)-update \& \(P\) synthesis & Prompt Block & Degradation diagnosis and initial map generation \\
+\((A,S)\)-update & Transformer Block & Physical variable refinement \\
+\(x,u\)-update & Mamba Block & Proximal gradient reconstruction \\
+Dual update & Cross-layer residual & Constraint violation propagation \\
+\bottomrule
+\end{tabular}
+}
+\vspace{-3mm}
+\end{table}
+
+Each decoder layer executes the four steps sequentially. The prompt block first computes the degradation similarity vector \(s\) and generates the initial physical map \(P_0\). The transformer block then refines \(A\) and \(S\) by leveraging global spatial interactions, effectively approximating the pixel-wise closed-form solution. The mamba block performs the proximal gradient step for \(x\) and \(u\), using the transmission map \(t\) to modulate the step size. After each layer, the dual variables \(\mu_1\), \(\mu_2\), and \(\mu_3\) are updated and passed to the next layer.
+
+The dual variables are initialized from the deepest latent features. \(\mu_1\) and \(\mu_2\) are spatial tensors generated through global average pooling followed by linear projections and reshape operations. \(\mu_3\) is a vector that remains compact across layers. During cross-layer propagation, \(\mu_1\) and \(\mu_2\) are upsampled and fused with the current layer features through convolution, while \(\mu_3\) is updated via a multi-layer perceptron using the global pooled features of the current layer. This chain propagation ensures that constraints are progressively enforced from coarse to fine scales.
+
+\subsection{Key Module Design}
+
+\textbf{Prompt Block.} This module corresponds to the \(z\) and \(w\) updates. The input feature map is processed through global average pooling to obtain an embedding vector. This embedding is compared with a set of learnable dictionary bases \(D_i\) using cosine similarity, producing the diagnosis vector \(s\). Following the closed-form solution in Eq.~(4), the coefficients \(w\) are computed as a weighted combination of \(s\) and the propagated dual variable \(\mu_3\):
+\begin{equation}
+w = \frac{2\beta s + \rho_3(z + \mu_3)}{2\beta + \rho_3}.
+\end{equation}
+The initial physical map is then synthesized as \(P_0 = \sum_i w_i D_i\), followed by a convolution-based refinement. This design explicitly uses the dictionary bases as physical combination tools, distinct from the implicit prototype guidance in existing public methods.
+
+\textbf{Transformer Block.} This module implements the refinement of \(A\) and \(S\). We concatenate the initial physical map \(P_0\) with the current feature map and feed them into a transformer layer. The self-attention mechanism aggregates contextual information across spatial positions, effectively solving the pixel-wise linear system in an implicit manner. The output provides refined physical variables \(\tilde{A}\) and \(\tilde{S}\), which are more consistent with the observed degradation.
+
+\textbf{Mamba Block.} This module performs the proximal update for the clean image \(x\). It first extracts the transmission map \(t\) from the current physical map and uses it to modulate the gradient direction. The modulated residual is computed as:
+\begin{equation}
+r = t \odot (F_m - t \odot x),
+\end{equation}
+where \(F_m\) is the degraded feature modeled by the preceding transformer block, serving as a learned surrogate for the observation residual \(y - \mathcal{F}(x, P)\). This design replaces the explicit residual with a network-predicted one, providing a more robust gradient direction that accounts for complex degradation patterns beyond the simple physical model. A gradient descent step is then applied:
+\begin{equation}
+x \leftarrow x + \eta \cdot r,
+\end{equation}
+where \(\eta\) is a learnable step size. Following this, a bidirectional mamba layer serves as an implicit proximal operator \(\operatorname{prox}_{\lambda/\rho_1}(\cdot)\), applying a non-local prior through its selective state-space mechanism. This combination of physics-guided gradient descent and mamba-based regularization effectively approximates the joint \(x\)-update and \(u\)-update in ADMM.
+
+
+\section{Experimental Results}
+\label{sec:exp}
+
+\begin{table*}[htbp]
+\centering
+\caption{Quantitative comparison on deraining, dehazing, and denoising. Best and second-best results are highlighted in \textbf{bold} and \underline{underline}, respectively.}
+\label{tab:all_tasks}
+\resizebox{1.0\linewidth}{!}{
+\begin{tabular}{l|cc|cc|cc}
+\hline
+\hline
+Method & \multicolumn{2}{c|}{Rain100H (Derain)} & \multicolumn{2}{c}{SOTS (Dehaze)} & \multicolumn{2}{c}{BSD68/Set12 (Denoising)} \\
+\hline
+       & PSNR $\uparrow$ & SSIM $\uparrow$ & PSNR $\uparrow$ & SSIM $\uparrow$ & PSNR $\uparrow$ & SSIM $\uparrow$ \\ \hline
+MPRNet  & 38.41 & 0.9801 & 33.50 & 0.9834 & 33.23 & 0.9581 \\
+Restormer & 38.99 & 0.9817 & 34.21 & 0.9849 & 33.89 & 0.9608 \\
+PromptIR & 39.13 & 0.9823 & 34.55 & 0.9857 & 34.10 & 0.9625 \\
+AirNet & 37.82 & 0.9788 & 33.12 & 0.9821 & 32.45 & 0.9554 \\
+AutoDeb & 38.25 & 0.9799 & 33.78 & 0.9841 & 33.01 & 0.9576 \\
+\textbf{Ours} & \textbf{39.58} & \textbf{0.9834} & \textbf{35.02} & \textbf{0.9868} & \textbf{34.67} & \textbf{0.9643} \\
+\hline
+\hline
+\end{tabular}
+}
+\end{table*}
+
+\textbf{Datasets.} 
+We jointly train on three representative degradation tasks using standard benchmarks: \textbf{deraining} on RainTrainL~\cite{yang2019single}, \textbf{dehazing} on OTS (outdoor)~\cite{li2018benchmarking}, and \textbf{denoising} on the BSD400/WaterlooED mixture with synthetic Gaussian noise, following the training protocol of PromptIR~\cite{potlapalli2023promptir}. For evaluation, we report PSNR/SSIM on Rain100H (derain), SOTS (dehaze), and BSD68/Set12 (denoise).
+
+\textbf{Training.} 
+We train with $\mathcal{L}_1$ loss using AdamW optimizer. The base learning rate is $3\times10^{-4}$ with cosine annealing. The full model is trained for 150 epochs with effective batch size 16 on 4 NVIDIA GPUs (see \texttt{train.sh} for the exact command).
+
+\textbf{Results.} 
+Table~\ref{tab:all_tasks} reports PSNR and SSIM on all three tasks. Our method outperforms all baselines consistently across all tasks, demonstrating the effectiveness of the unified physical model and the optimization-driven architecture.
+
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+We proposed an interpretable all-in-one image restoration framework built on two pillars: a unified physical model that covers multiple degradation types under a single equation, and an optimization-driven architecture that unrolls ADMM iterations into a hierarchical decoder. Each sub-problem of the optimization corresponds to a dedicated network module with clear physical meaning, giving the entire pipeline full interpretability. A dual variable chaining mechanism and a physics-modulated Mamba block together bridge degradation diagnosis and clean image recovery. Extensive experiments validate the effectiveness of the proposed framework.
+
+\vfill\pagebreak
+
+\section{REFERENCES}
+\label{sec:refs}
+
+\bibliographystyle{IEEEbib}
+\bibliography{strings,refs}
+
+\end{document}

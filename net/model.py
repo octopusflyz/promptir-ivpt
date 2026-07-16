@@ -268,7 +268,7 @@ class MambaBlock(nn.Module):
 ##           out = decoder(x, mu)  # mu1 自动从 mu 投影并注入
 ##########################################################################
 class MambaBlockWithUpdate(nn.Module):
-    def __init__(self, mamba_blocks, mu1_proj, eta=0.05):
+    def __init__(self, mamba_blocks, mu1_proj, eta=0.1):
         super().__init__()
         self.blocks = mamba_blocks
         self.mu1_proj = mu1_proj
@@ -357,8 +357,8 @@ class PromptGenBlock(nn.Module):
         # mu2_conv_proj: μ₂ (B, C, H, W) → 投影到 prompt_dim，在 forward 中按实际尺寸插值
         # 对应 (A,S)-update: \tilde{b} = \hat{b} - v + μ₂，μ₂ 在 conv3x3 前注入
         self.mu2_conv_proj = nn.Conv2d(in_channels, prompt_dim, kernel_size=1)
-        # 固定注入系数（ADMM 步长 η = 0.05，所有层统一）
-        self.eta_fixed = 0.05
+        # 固定注入系数（ADMM 步长 η = 0.1，所有层统一）
+        self.eta_fixed = 0.1
         
     def forward(self, x, mu1=None, mu2=None, mu3=None):
         """
@@ -515,15 +515,15 @@ class PromptIR(nn.Module):
         # --- decoder（包装进 MambaBlockWithUpdate，自动在每个 block 内注入 u-update）---
         self.decoder_level3 = MambaBlockWithUpdate(
             nn.Sequential(*[MambaBlock(dim=int(dim*2**2), num_heads=heads[2], ffn_expansion_factor=ffn_expansion_factor, bias=bias, LayerNorm_type=LayerNorm_type) for i in range(num_blocks[2])]),
-            self.mu1_proj_L3_u, eta=0.05
+            self.mu1_proj_L3_u, eta=0.1
         )
         self.decoder_level2 = MambaBlockWithUpdate(
             nn.Sequential(*[MambaBlock(dim=int(dim*2**1), num_heads=heads[1], ffn_expansion_factor=ffn_expansion_factor, bias=bias, LayerNorm_type=LayerNorm_type) for i in range(num_blocks[1])]),
-            self.mu1_proj_L2_u, eta=0.05
+            self.mu1_proj_L2_u, eta=0.1
         )
         self.decoder_level1 = MambaBlockWithUpdate(
             nn.Sequential(*[MambaBlock(dim=int(dim*2**1), num_heads=heads[0], ffn_expansion_factor=ffn_expansion_factor, bias=bias, LayerNorm_type=LayerNorm_type) for i in range(num_blocks[0])]),
-            self.mu1_proj_L1_u, eta=0.05
+            self.mu1_proj_L1_u, eta=0.1
         )
 
 
@@ -546,8 +546,8 @@ class PromptIR(nn.Module):
                     
         self.output = nn.Conv2d(int(dim*2**1), out_channels, kernel_size=3, stride=1, padding=1, bias=bias)
 
-        # 固定注入系数（ADMM 步长 η = 0.05，所有层统一）
-        self.eta_fixed = 0.05
+        # 固定注入系数（ADMM 步长 η = 0.1，所有层统一）
+        self.eta_fixed = 0.1
 
         # ==============================================================
         # 链式 μ 传递设计

@@ -38,12 +38,12 @@
 # 实际运行命令（真实雨数据集测试，没有 target）
 # 添加 --load_gt False 参数来跳过加载 ground truth
 CUDA_VISIBLE_DEVICES=7 python test_tile.py \
- --mode 1 \
+ --mode 3 \
  --denoise_path "/mnt/netdisk2/zhangyf/datasets/Denoise/test/BSD68/" \
  --derain_path "/mnt/netdisk2/zhangyf/datasets/" \
  --dehaze_path "/mnt/netdisk2/zhangyf/datasets/SOTS/outdoor/" \
- --ckpt_name "v14-H-final.ckpt" \
- --output_path "output/test" \
+ --ckpt_name "dual2.ckpt" \
+ --output_path "output/dual2_tile" \
  --tile_size 128 \
  --tile_overlap  72 \
  --stitch_method gaussian \

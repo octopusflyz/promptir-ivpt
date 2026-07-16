@@ -22,10 +22,10 @@
 #  --ckpt_name "all3_1v1_dot.ckpt" \
 #  --output_path "output/all3_rec/L_1v1_dot/" 
 
- CUDA_VISIBLE_DEVICES=1 python test.py \
+ CUDA_VISIBLE_DEVICES=0 python test.py \
  --mode 3 \
  --denoise_path "/mnt/netdisk2/zhangyf/datasets/Denoise/test/BSD68/" \
  --derain_path "/mnt/netdisk2/zhangyf/datasets/" \
  --dehaze_path "/mnt/netdisk2/zhangyf/datasets/SOTS/outdoor/" \
- --ckpt_name "epoch=107.ckpt" \
- --output_path "output/epoch=107/" 
+ --ckpt_name "dual2-0628.ckpt" \
+ --output_path "output/dual2-0628/" 
